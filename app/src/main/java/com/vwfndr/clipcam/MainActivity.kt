@@ -594,7 +594,11 @@ fun VwfndrVueCameraApp() {
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
 
-    val lensOptions = remember { probeAllPhysicalLenses(context) }
+    val lensOptions = remember {
+        runCatching { probeAllPhysicalLenses(context) }.getOrElse {
+            listOf(DetectedLens("", "AUTO", "BACK", false, false, useDirectIdFilter = false))
+        }
+    }
     var lensIdx by remember { mutableIntStateOf(0) }
 
     var activeFilter by remember { mutableStateOf(FilmFilter.NATURAL) }
@@ -792,8 +796,9 @@ fun VwfndrVueCameraApp() {
     }
 
     LaunchedEffect(lensIdx, is1080p, fpsIdx, isPhotoMode) {
-        val provider = ProcessCameraProvider.getInstance(context).get()
-        provider.unbindAll()
+        try {
+            val provider = ProcessCameraProvider.getInstance(context).get()
+            provider.unbindAll()
 
         val previewRatio = AspectRatio.RATIO_16_9
         val previewBuilder = Preview.Builder()
@@ -860,9 +865,14 @@ fun VwfndrVueCameraApp() {
         } catch (e: Exception) {
             camera = null
             if (resumeAfterLensSwitch) resumeAfterLensSwitch = false
+        } catch (e: Exception) {
+            camera = null
+            videoCapture = null
+            imageCapture = null
+            if (resumeAfterLensSwitch) resumeAfterLensSwitch = false
             Toast.makeText(
                 context,
-                "Selected lens is not available to CameraX on this device: ${e.message ?: "unsupported camera"}",
+                "Camera startup failed: ${e.cause?.message ?: e.message ?: "unsupported camera"}",
                 Toast.LENGTH_LONG
             ).show()
         }
