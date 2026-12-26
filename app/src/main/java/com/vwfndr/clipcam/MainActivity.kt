@@ -609,6 +609,7 @@ fun VwfndrVueCameraApp() {
     var showVueEditor by remember { mutableStateOf(false) }
     var showSettingsPage by remember { mutableStateOf(false) }
     var isPhotoMode by remember { mutableStateOf(false) }
+    var isWideAspect by remember { mutableStateOf(false) } // 4:3 default; toggle to 16:9
     var orientationLock by remember { mutableStateOf("AUTO") }
     val deviceConfiguration = LocalConfiguration.current
     val isLandscapeShooting = orientationLock != "PORTRAIT" && (
@@ -1001,11 +1002,10 @@ fun VwfndrVueCameraApp() {
                         ) { _, dragAmount -> dy += dragAmount }
                     }
             ) {
-                val previewAspect = when {
-                    isPhotoMode && isLandscapeShooting -> 4f / 3f
-                    isPhotoMode -> 3f / 4f
-                    isLandscapeShooting -> 16f / 9f
-                    else -> 9f / 16f
+                val previewAspect = if (isWideAspect) {
+                    if (isLandscapeShooting) 16f / 9f else 9f / 16f
+                } else {
+                    if (isLandscapeShooting) 4f / 3f else 3f / 4f
                 }
                 Box(
                     modifier = (if (isLandscapeShooting) {
@@ -1106,7 +1106,7 @@ fun VwfndrVueCameraApp() {
 
             // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
-                modifier = Modifier.height(if (isLandscapeShooting) 30.dp else 32.dp),
+                modifier = Modifier.height(if (isLandscapeShooting) 24.dp else 25.dp),
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
@@ -1269,14 +1269,24 @@ fun VwfndrVueCameraApp() {
                             .background(CellSurface)
                             .pointerInput(isPhotoMode, isRecording) {
                                 var dragX = 0f
-                                detectHorizontalDragGestures(
-                                    onHorizontalDrag = { _, amount -> dragX += amount },
+                                var dragY = 0f
+                                detectDragGestures(
+                                    onDrag = { change, amount ->
+                                        change.consume()
+                                        dragX += amount.x
+                                        dragY += amount.y
+                                    },
                                     onDragEnd = {
-                                        if (!isRecording && kotlin.math.abs(dragX) > 48f) {
-                                            isPhotoMode = dragX > 0f
+                                        if (!isRecording) {
+                                            if (kotlin.math.abs(dragY) > 35.dp.toPx() && kotlin.math.abs(dragY) > kotlin.math.abs(dragX)) {
+                                                isPhotoMode = dragY < 0f
+                                            } else if (kotlin.math.abs(dragX) > 48.dp.toPx()) {
+                                                isPhotoMode = dragX > 0f
+                                            }
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         }
                                         dragX = 0f
+                                        dragY = 0f
                                     }
                                 )
                             }
@@ -1333,56 +1343,17 @@ fun VwfndrVueCameraApp() {
                 }
             }
 
-            // ROW 3 (SLIDE-UP SETTINGS DOCK): RESOLUTION | FRAME RATE | CLIP LENGTH
-            AnimatedVisibility(
-                visible = isPhotoMode && !isRecording,
-                enter = expandVertically(expandFrom = Alignment.Bottom),
-                exit = shrinkVertically(shrinkTowards = Alignment.Bottom)
-            ) {
+            // Compact settings row is available in both photo and video modes.
+            AnimatedVisibility(visible = !isRecording, enter = expandVertically(expandFrom = Alignment.Bottom), exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (isLandscapeShooting) 58.dp else 78.dp)
-                        .background(GridLine)
-                        .padding(top = 1.dp),
+                    modifier = Modifier.fillMaxWidth().height(if (isLandscapeShooting) 48.dp else 54.dp)
+                        .background(GridLine).padding(top = 1.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    VwfndrGridCell(
-                        modifier = Modifier.weight(1f),
-                        topLabel = "RESOLUTION",
-                        mainValue = if (is1080p) "1080P" else "720P",
-                        isSelected = false,
-                        isDimmed = false,
-                        rotateText = isLandscapeShooting,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            is1080p = !is1080p
-                        }
-                    )
-                    VwfndrGridCell(
-                        modifier = Modifier.weight(1f),
-                        topLabel = "FRAME RATE",
-                        mainValue = "${currentFps} FPS",
-                        isSelected = false,
-                        isDimmed = false,
-                        rotateText = isLandscapeShooting,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            fpsIdx = (fpsIdx + 1) % fpsOptions.size
-                        }
-                    )
-                    VwfndrGridCell(
-                        modifier = Modifier.weight(1f),
-                        topLabel = "CLIP LENGTH",
-                        mainValue = clipButtonValue,
-                        isSelected = activeDialTarget == DialTarget.CLIP,
-                        isDimmed = false,
-                        rotateText = isLandscapeShooting,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeDialTarget = DialTarget.CLIP
-                        }
-                    )
+                    VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "ASPECT", mainValue = if (isWideAspect) "16:9" else "4:3", isSelected = true, isDimmed = false, rotateText = isLandscapeShooting, onClick = { isWideAspect = !isWideAspect })
+                    VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "RES", mainValue = if (is1080p) "1080P" else "720P", isSelected = false, isDimmed = false, rotateText = isLandscapeShooting, onClick = { is1080p = !is1080p })
+                    VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "FPS", mainValue = "$currentFps", isSelected = false, isDimmed = false, rotateText = isLandscapeShooting, onClick = { fpsIdx = (fpsIdx + 1) % fpsOptions.size })
+                    VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "LENGTH", mainValue = clipButtonValue, isSelected = activeDialTarget == DialTarget.CLIP, isDimmed = false, rotateText = isLandscapeShooting, onClick = { activeDialTarget = DialTarget.CLIP })
                 }
             }
             },
