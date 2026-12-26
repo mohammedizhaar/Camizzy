@@ -2245,6 +2245,35 @@ private fun ClipTrimEditor(
     var endMs by remember(clip.id, initialStartMs, initialEndMs) { mutableLongStateOf(initialEndMs) }
     var activeHandle by remember(clip.id) { mutableIntStateOf(0) }
     val safeDuration = durationMs.coerceAtLeast(100L)
+    val frameBitmaps = remember(clip.id) { mutableStateListOf<Bitmap>() }
+    LaunchedEffect(clip.id) {
+        val frames = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(clip.file.absolutePath)
+                (0..6).mapNotNull { index ->
+                    runCatching {
+                        retriever.getFrameAtTime(
+                            (safeDuration * index / 6L) * 1000L,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                        )?.copy(Bitmap.Config.ARGB_8888, false)
+                    }.getOrNull()
+                }
+            } catch (_: Exception) {
+                emptyList()
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        frameBitmaps.clear()
+        frameBitmaps.addAll(frames)
+    }
+    DisposableEffect(clip.id) {
+        onDispose {
+            frameBitmaps.forEach { runCatching { it.recycle() } }
+            frameBitmaps.clear()
+        }
+    }
 
     Column(
         modifier = Modifier.fillMaxWidth().background(Color(0xFF050607)).padding(horizontal = 12.dp, vertical = 8.dp),
@@ -2279,9 +2308,10 @@ private fun ClipTrimEditor(
                         }
                 ) {
                     Row(modifier = Modifier.fillMaxSize()) {
-                        repeat(7) {
-                            if (clip.thumbnail != null) {
-                                Image(bitmap = clip.thumbnail.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                        repeat(7) { index ->
+                            val frame = frameBitmaps.getOrNull(index) ?: clip.thumbnail
+                            if (frame != null) {
+                                Image(bitmap = frame.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
                                     modifier = Modifier.weight(1f).fillMaxHeight())
                             } else Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF20252A)))
                         }
