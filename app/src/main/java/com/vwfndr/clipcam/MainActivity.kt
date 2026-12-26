@@ -938,7 +938,6 @@ fun VwfndrVueCameraApp() {
             // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE LEFT FOR GALLERY/EDITOR)
             Box(
                 modifier = Modifier
-                    .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
                     .pointerInput(isRecording) {
@@ -991,9 +990,9 @@ fun VwfndrVueCameraApp() {
                 }
                 Box(
                     modifier = Modifier
-                        .fillMaxHeight()
+                        .fillMaxWidth()
                         .aspectRatio(previewAspect)
-                        .align(Alignment.Center)
+                        .align(Alignment.TopCenter)
                         .clipToBounds()
                 ) {
                 AndroidView(
@@ -1082,6 +1081,7 @@ fun VwfndrVueCameraApp() {
 
             // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
+                modifier = Modifier.height(if (!isPhotoMode && !isLandscapeShooting) 42.dp else 52.dp),
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
@@ -1139,7 +1139,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(84.dp),
+                        .height(if (!isPhotoMode && !isLandscapeShooting) 38.dp else 64.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1203,7 +1203,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(86.dp),
+                        .height(if (!isPhotoMode && !isLandscapeShooting) 40.dp else 64.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1591,6 +1591,7 @@ fun SettingsChoiceRow(title: String, value: String, hint: String, onClick: () ->
 
 @Composable
 fun DirectRulerSlider(
+    modifier: Modifier = Modifier,
     activeLabel: String,
     minLabel: String,
     maxLabel: String,
@@ -1603,7 +1604,7 @@ fun DirectRulerSlider(
     var lastDetent by remember { mutableIntStateOf((value * 24).roundToInt()) }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(52.dp)
             .background(Color(0xFF070708))
@@ -1798,6 +1799,31 @@ fun VueVlogEditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(BgBlack)
+            .pointerInput(isExporting) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial
+                    )
+                    val edgeStart = down.position.x <= 40.dp.toPx()
+                    var totalX = 0f
+                    var totalY = 0f
+                    var returnedToCamera = false
+                    do {
+                        val event = awaitPointerEvent(PointerEventPass.Initial)
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                        totalX += change.position.x - change.previousPosition.x
+                        totalY += change.position.y - change.previousPosition.y
+                        if (!returnedToCamera && edgeStart && !isExporting &&
+                            totalX > 72.dp.toPx() &&
+                            kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.25f
+                        ) {
+                            returnedToCamera = true
+                            onClose()
+                        }
+                    } while (event.changes.any { it.pressed })
+                }
+            }
     ) {
         Row(
             modifier = Modifier
