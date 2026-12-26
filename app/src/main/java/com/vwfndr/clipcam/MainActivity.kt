@@ -718,15 +718,29 @@ fun VwfndrVueCameraApp() {
         val photoFilter = activeFilter
         capture.takePicture(output, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                result.savedUri?.let { uri ->
-                    applyFilmFilterToSavedPhoto(context, uri, photoFilter)
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
-                        context.contentResolver.update(uri, ready, null, null)
-                    }
+                val uri = result.savedUri
+                if (uri == null) {
+                    isCapturingPhoto = false
+                    Toast.makeText(context, "Photo saved, but its gallery entry could not be updated", Toast.LENGTH_LONG).show()
+                    return
                 }
-                isCapturingPhoto = false
-                Toast.makeText(context, "Photo saved to Pictures/VWFNDR", Toast.LENGTH_SHORT).show()
+                Thread {
+                    val processed = runCatching {
+                        applyFilmFilterToSavedPhoto(context, uri, photoFilter)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                            val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                            context.contentResolver.update(uri, ready, null, null)
+                        }
+                    }.isSuccess
+                    android.os.Handler(android.os.Looper.getMainLooper()).post {
+                        isCapturingPhoto = false
+                        Toast.makeText(
+                            context,
+                            if (processed) "Photo saved to Pictures/VWFNDR" else "Photo saved, but filter processing failed",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }.start()
             }
             override fun onError(exception: ImageCaptureException) {
                 isCapturingPhoto = false
