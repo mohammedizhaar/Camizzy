@@ -37,11 +37,11 @@ private class CubeLutShaderProgram(
 
     init {
         try {
-            program = GlProgram(
-                context,
-                R.raw.vertex_shader_lut_es2,
-                R.raw.fragment_shader_lut_es2
-            )
+            val vertexShader = context.resources.openRawResource(R.raw.vertex_shader_lut_es2)
+                .bufferedReader().use { it.readText() }
+            val fragmentShader = context.resources.openRawResource(R.raw.fragment_shader_lut_es2)
+                .bufferedReader().use { it.readText() }
+            program = GlProgram(vertexShader, fragmentShader)
             program.setBufferAttribute(
                 "aFramePosition",
                 GlUtil.getNormalizedCoordinateBounds(),
