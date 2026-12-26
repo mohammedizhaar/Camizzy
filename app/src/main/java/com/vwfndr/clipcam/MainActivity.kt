@@ -107,6 +107,7 @@ import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -126,34 +127,39 @@ enum class DialTarget(val label: String) {
 enum class FilmFilter(
     val label: String,
     val overlay: Color,
-    val matrix4x4: FloatArray
+    val matrix4x4: FloatArray,
+    val lutAsset: String? = null
 ) {
     MONOCHROME("MONOCHROME", Color.Transparent, floatArrayOf(
         0.299f, 0.587f, 0.114f, 0f,
         0.299f, 0.587f, 0.114f, 0f,
         0.299f, 0.587f, 0.114f, 0f,
         0f, 0f, 0f, 1f
-    )),
+    ), "mono.cube"),
     NATURAL("NATURAL", Color.Transparent, floatArrayOf(
         1f, 0f, 0f, 0f,
         0f, 1f, 0f, 0f,
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
-    // Blue-cyan faded Japanese cinema look: lower contrast and red saturation,
-    // cooler greens, lifted blue shadows and a restrained cyan wash.
-    NIHON("NIHON", Color(0x18265F9B), floatArrayOf(
+    NIHON("NIHON", Color.Transparent, floatArrayOf(
         0.865f, 0.045f, 0.020f, 0.006f,
         0.018f, 0.925f, 0.060f, 0.012f,
         0.028f, 0.095f, 1.105f, 0.045f,
         0f, 0f, 0f, 1f
-    )),
-    VIVID_FILM("VIVID FILM", Color(0x120F0900), floatArrayOf(
+    ), "nihon.cube"),
+    VIVID_FILM("VIVID", Color.Transparent, floatArrayOf(
         1.12f, 0.025f, -0.015f, 0f,
         0.015f, 1.08f, 0.005f, 0f,
         -0.025f, 0.015f, 1.04f, 0f,
         0.012f, 0.008f, -0.008f, 1f
-    ))
+    ), "vivid.cube"),
+    FILM("FILM", Color.Transparent, floatArrayOf(
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 0f, 0f, 1f
+    ), "film.cube")
 }
 
 data class DetectedLens(
@@ -632,6 +638,10 @@ fun VwfndrVueCameraApp() {
     val currentLens = lensOptions[lensIdx.coerceIn(0, lensOptions.lastIndex)]
     val currentFps = fpsOptions[fpsIdx]
     val currentClipSec = clipDurations[clipDurIdx]
+    val coroutineScope = rememberCoroutineScope()
+    val previewLutEffect = remember(context, activeFilter) {
+        if (Build.VERSION.SDK_INT >= 33) LutProcessor.createRenderEffect(context, activeFilter) else null
+    }
 
     val previewView = remember {
         PreviewView(context).apply {
@@ -704,16 +714,56 @@ fun VwfndrVueCameraApp() {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             values
         ).build()
+        val photoFilter = activeFilter
         capture.takePicture(output, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) {
-                result.savedUri?.let { uri ->
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val uri = result.savedUri
+                coroutineScope.launch {
+                    val filtered = if (uri != null && photoFilter != FilmFilter.NATURAL) {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                val source = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                                    android.graphics.ImageDecoder.decodeBitmap(
+                                        android.graphics.ImageDecoder.createSource(context.contentResolver, uri)
+                                    ) { decoder, _, _ ->
+                                        decoder.isMutableRequired = true
+                                    }
+                                } else {
+                                    context.contentResolver.openInputStream(uri)?.use {
+                                        android.graphics.BitmapFactory.decodeStream(it)
+                                    }
+                                }
+                                if (source != null) {
+                                    val lut = LutProcessor.load(context, photoFilter)
+                                    if (lut != null) {
+                                        val processed = lut.apply(source)
+                                        context.contentResolver.openOutputStream(uri, "wt")?.use {
+                                            processed.compress(Bitmap.CompressFormat.JPEG, 96, it)
+                                        } ?: false.also { processed.recycle() }
+                                        if (processed !== source) processed.recycle()
+                                        if (source !== processed) source.recycle()
+                                        true
+                                    } else {
+                                        source.recycle()
+                                        false
+                                    }
+                                } else false
+                            } catch (_: Exception) {
+                                false
+                            }
+                        }
+                    } else true
+                    if (uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                         context.contentResolver.update(uri, ready, null, null)
                     }
+                    isCapturingPhoto = false
+                    Toast.makeText(
+                        context,
+                        if (filtered) "Photo saved to Pictures/VWFNDR" else "Photo saved; filter processing failed",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
-                isCapturingPhoto = false
-                Toast.makeText(context, "Photo saved to Pictures/VWFNDR", Toast.LENGTH_SHORT).show()
             }
             override fun onError(exception: ImageCaptureException) {
                 isCapturingPhoto = false
@@ -1000,7 +1050,9 @@ fun VwfndrVueCameraApp() {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        if (Build.VERSION.SDK_INT >= 33 && previewLutEffect != null) {
+                            renderEffect = previewLutEffect.asComposeRenderEffect()
+                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                             val m = activeFilter.matrix4x4
                             val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
                                 m[0], m[1], m[2], m[3], 0f,
@@ -1679,6 +1731,12 @@ fun VueVlogEditorScreen(
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     val activeClip = clips.getOrNull(safeIdx)
+    val editorLutEffect = remember(context = LocalContext.current, activeClip?.filter) {
+        val ctx = LocalContext.current
+        if (Build.VERSION.SDK_INT >= 33 && activeClip != null) {
+            LutProcessor.createRenderEffect(ctx, activeClip.filter)
+        } else null
+    }
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
 
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
@@ -1769,7 +1827,9 @@ fun VueVlogEditorScreen(
                             }
                         },
                         modifier = Modifier.fillMaxSize().graphicsLayer {
-                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            if (Build.VERSION.SDK_INT >= 33 && editorLutEffect != null) {
+                                renderEffect = editorLutEffect.asComposeRenderEffect()
+                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                                 val m = activeClip.filter.matrix4x4
                                 val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
                                     m[0], m[1], m[2], m[3], 0f,
@@ -2076,8 +2136,8 @@ fun exportStitchedClips(
     val editedItems = clips.map { clip ->
         val effects = mutableListOf<Effect>()
         if (clip.filter != FilmFilter.NATURAL) {
-            val m = clip.filter.matrix4x4
-            effects.add(RgbMatrix { _, _ -> m })
+            val lut = LutProcessor.load(context, clip.filter)
+            if (lut != null) effects.add(CubeLutEffect(context, lut))
         }
         if (clip.targetFps < 24) {
             effects.add(FrameDropEffect.createDefaultFrameDropEffect(clip.targetFps.toFloat()))
