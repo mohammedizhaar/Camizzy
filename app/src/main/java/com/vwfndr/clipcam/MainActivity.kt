@@ -578,6 +578,11 @@ fun VwfndrVueCameraApp() {
     var lensIdx by remember { mutableIntStateOf(0) }
 
     var activeFilter by remember { mutableStateOf(FilmFilter.NATURAL) }
+    val cameraLutRenderEffect = remember(activeFilter) {
+        if (Build.VERSION.SDK_INT >= 33 && activeFilter != FilmFilter.NATURAL) {
+            runCatching { createLutRenderEffect(context, activeFilter) }.getOrNull()
+        } else null
+    }
     var slowShutterEnabled by remember { mutableStateOf(false) }
     var slowShutterStrength by remember { mutableFloatStateOf(0.5f) }
 
@@ -1003,16 +1008,20 @@ fun VwfndrVueCameraApp() {
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize().graphicsLayer {
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val m = activeFilter.matrix4x4
-                            val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
-                                m[0], m[1], m[2], m[3], 0f,
-                                m[4], m[5], m[6], m[7], 0f,
-                                m[8], m[9], m[10], m[11], 0f,
-                                m[12], m[13], m[14], m[15], 0f
-                            ))
-                            renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
-                                android.graphics.ColorMatrixColorFilter(androidMatrix)
-                            ).asComposeRenderEffect()
+                            if (cameraLutRenderEffect != null) {
+                                renderEffect = cameraLutRenderEffect.asComposeRenderEffect()
+                            } else {
+                                val m = activeFilter.matrix4x4
+                                val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
+                                    m[0], m[1], m[2], m[3], 0f,
+                                    m[4], m[5], m[6], m[7], 0f,
+                                    m[8], m[9], m[10], m[11], 0f,
+                                    m[12], m[13], m[14], m[15], 0f
+                                ))
+                                renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
+                                    android.graphics.ColorMatrixColorFilter(androidMatrix)
+                                ).asComposeRenderEffect()
+                            }
                         }
                     }
                 )
@@ -1776,6 +1785,12 @@ fun VueVlogEditorScreen(
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     val activeClip = clips.getOrNull(safeIdx)
+    val editorLutRenderEffect = remember(activeClip?.filter) {
+        val filter = activeClip?.filter
+        if (Build.VERSION.SDK_INT >= 33 && filter != null && filter != FilmFilter.NATURAL) {
+            runCatching { createLutRenderEffect(LocalContext.current, filter) }.getOrNull()
+        } else null
+    }
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
 
     // Sample a few earlier frames from the selected clip and layer them over
@@ -1942,16 +1957,20 @@ fun VueVlogEditorScreen(
                         },
                         modifier = Modifier.fillMaxSize().graphicsLayer {
                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                val m = activeClip.filter.matrix4x4
-                                val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
-                                    m[0], m[1], m[2], m[3], 0f,
-                                    m[4], m[5], m[6], m[7], 0f,
-                                    m[8], m[9], m[10], m[11], 0f,
-                                    m[12], m[13], m[14], m[15], 0f
-                                ))
-                                renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
-                                    android.graphics.ColorMatrixColorFilter(androidMatrix)
-                                ).asComposeRenderEffect()
+                                if (editorLutRenderEffect != null) {
+                                    renderEffect = editorLutRenderEffect.asComposeRenderEffect()
+                                } else {
+                                    val m = activeClip.filter.matrix4x4
+                                    val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
+                                        m[0], m[1], m[2], m[3], 0f,
+                                        m[4], m[5], m[6], m[7], 0f,
+                                        m[8], m[9], m[10], m[11], 0f,
+                                        m[12], m[13], m[14], m[15], 0f
+                                    ))
+                                    renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
+                                        android.graphics.ColorMatrixColorFilter(androidMatrix)
+                                    ).asComposeRenderEffect()
+                                }
                             }
                         }
                     )
@@ -2257,14 +2276,14 @@ private fun createLutRenderEffect(context: Context, filter: FilmFilter): android
             float3 lo = floor(p);
             float3 hi = min(lo + 1.0, n - 1.0);
             float3 f = p - lo;
-            float3 c000 = lut.eval(float2((lo.z + 0.5) / n, (n * lo.x + lo.y + 0.5) / (n * n))).rgb;
-            float3 c001 = lut.eval(float2((hi.z + 0.5) / n, (n * lo.x + lo.y + 0.5) / (n * n))).rgb;
-            float3 c010 = lut.eval(float2((lo.z + 0.5) / n, (n * lo.x + hi.y + 0.5) / (n * n))).rgb;
-            float3 c011 = lut.eval(float2((hi.z + 0.5) / n, (n * lo.x + hi.y + 0.5) / (n * n))).rgb;
-            float3 c100 = lut.eval(float2((lo.z + 0.5) / n, (n * hi.x + lo.y + 0.5) / (n * n))).rgb;
-            float3 c101 = lut.eval(float2((hi.z + 0.5) / n, (n * hi.x + lo.y + 0.5) / (n * n))).rgb;
-            float3 c110 = lut.eval(float2((lo.z + 0.5) / n, (n * hi.x + hi.y + 0.5) / (n * n))).rgb;
-            float3 c111 = lut.eval(float2((hi.z + 0.5) / n, (n * hi.x + hi.y + 0.5) / (n * n))).rgb;
+            float3 c000 = lut.eval(float2((lo.z + 0.5), (n * lo.x + lo.y + 0.5))).rgb;
+            float3 c001 = lut.eval(float2((hi.z + 0.5), (n * lo.x + lo.y + 0.5))).rgb;
+            float3 c010 = lut.eval(float2((lo.z + 0.5), (n * lo.x + hi.y + 0.5))).rgb;
+            float3 c011 = lut.eval(float2((hi.z + 0.5), (n * lo.x + hi.y + 0.5))).rgb;
+            float3 c100 = lut.eval(float2((lo.z + 0.5), (n * hi.x + lo.y + 0.5))).rgb;
+            float3 c101 = lut.eval(float2((hi.z + 0.5), (n * hi.x + lo.y + 0.5))).rgb;
+            float3 c110 = lut.eval(float2((lo.z + 0.5), (n * hi.x + hi.y + 0.5))).rgb;
+            float3 c111 = lut.eval(float2((hi.z + 0.5), (n * hi.x + hi.y + 0.5))).rgb;
             float3 z0 = mix(mix(c000, c010, f.y), mix(c100, c110, f.y), f.x);
             float3 z1 = mix(mix(c001, c011, f.y), mix(c101, c111, f.y), f.x);
             return mix(z0, z1, f.z);
