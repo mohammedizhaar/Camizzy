@@ -52,7 +52,6 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -101,7 +100,6 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-// VWFNDR + MBL Authentic Aspect Ratios (1:1, 7:6, 4:3, 3:2, 16:9, 2:1)
 enum class MblAspect(val label: String, val ratio: Float, val exportW: Int, val exportH: Int) {
     ONE_ONE("1:1", 1f, 1080, 1080),
     SEVEN_SIX("7:6", 7f / 6f, 1260, 1080),
@@ -111,7 +109,6 @@ enum class MblAspect(val label: String, val ratio: Float, val exportW: Int, val 
     TWO_ONE("2:1", 2f / 1f, 1920, 960)
 }
 
-// VWFNDR + MBL Priority Modes
 enum class ExposureMode(val code: String) {
     AUTO("A"),
     PROGRAM("P"),
@@ -119,7 +116,6 @@ enum class ExposureMode(val code: String) {
     MANUAL("M")
 }
 
-// VWFNDR + MBL Grades + Extra Video Looks
 enum class MblGrade(val label: String, val previewOverlay: Color, val rgbMatrix4x4: FloatArray) {
     NATURAL("Natural", Color.Transparent, floatArrayOf(
         1f, 0f, 0f, 0f,
@@ -174,20 +170,18 @@ data class RecordedClip(
     val thumbnail: Bitmap?
 )
 
-// Rearrangeable Hardware Control Blocks (VWFNDR MBL Style)
 enum class MblBlockId {
     MODE, SHUTTER, ISO, EV, FOCUS, LENS, CLIP, FPS_RES
 }
 
-// VWFNDR + MBL Tactile Light-Silver / Matte-Charcoal Hardware Palette
-private val MblChassisBg = Color(0xFFE7E6E2)     // Warm anodized silver-stone camera body
-private val MblKeycapFace = Color(0xFFF5F4F0)    // Crisp tactile keycap surface
-private val MblKeycapDim = Color(0xFFD9D8D3)     // Inactive / auto keycap
-private val MblKeycapActive = Color(0xFF18181A)  // Selected / active dark keycap
+private val MblChassisBg = Color(0xFFE7E6E2)
+private val MblKeycapFace = Color(0xFFF5F4F0)
+private val MblKeycapDim = Color(0xFFD9D8D3)
+private val MblKeycapActive = Color(0xFF18181A)
 private val MblBorderHairline = Color(0xFFC8C7C1)
 private val MblInkPrimary = Color(0xFF141416)
 private val MblInkSecondary = Color(0xFF6E6D68)
-private val MblAccentOrange = Color(0xFFFF4D1C)  // Iconic Japanese camera index orange
+private val MblAccentOrange = Color(0xFFFF4D1C)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -240,8 +234,7 @@ fun PermissionGate() {
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "(っ◔◡◔)っ[°◉]¨
-TAP TO ENABLE CAMERA",
+                text = "TAP TO ENABLE CAMERA & MIC",
                 color = MblInkPrimary,
                 fontFamily = FontFamily.Monospace,
                 textAlign = TextAlign.Center,
@@ -335,12 +328,10 @@ fun VwfndrMblVideoApp() {
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
 
-    // VWFNDR + MBL state
-    var aspectIndex by remember { mutableIntStateOf(2) } // Default 4:3 (authentic MBL default)
+    var aspectIndex by remember { mutableIntStateOf(2) }
     var exposureMode by remember { mutableStateOf(ExposureMode.AUTO) }
     var activeGrade by remember { mutableStateOf(MblGrade.NATURAL) }
 
-    // Rearrangeable control block order + Edit Lock toggle
     val blockOrder = remember {
         mutableStateListOf(
             MblBlockId.MODE,
@@ -355,20 +346,17 @@ fun VwfndrMblVideoApp() {
     }
     var isEditLocked by remember { mutableStateOf(true) }
 
-    // Exposure & Focus values (0f..1f)
-    var shutterNorm by remember { mutableFloatStateOf(0.42f) } // ~1/50s
-    var isoNorm by remember { mutableFloatStateOf(0.20f) }     // ~ISO 200
-    var evNorm by remember { mutableFloatStateOf(0.50f) }      // 0.0 EV
-    var focusNorm by remember { mutableStateOf<Float?>(null) } // null = AF
+    var shutterNorm by remember { mutableFloatStateOf(0.42f) }
+    var isoNorm by remember { mutableFloatStateOf(0.20f) }
+    var evNorm by remember { mutableFloatStateOf(0.50f) }
+    var focusNorm by remember { mutableStateOf<Float?>(null) }
 
-    // Video-specific settings
-    val clipDurations = listOf(1, 2, 3, 5, 10, 0) // 0 = FREE
-    var clipDurIdx by remember { mutableIntStateOf(2) } // Default 3s
+    val clipDurations = listOf(1, 2, 3, 5, 10, 0)
+    var clipDurIdx by remember { mutableIntStateOf(2) }
     val fpsOptions = listOf(5, 12, 18, 24, 30, 60, 120)
-    var fpsIdx by remember { mutableIntStateOf(3) } // Default 24fps
+    var fpsIdx by remember { mutableIntStateOf(3) }
     var is1080p by remember { mutableStateOf(true) }
 
-    // Camera & Recording state
     var camera by remember { mutableStateOf<Camera?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -458,7 +446,6 @@ fun VwfndrMblVideoApp() {
         }
     }
 
-    // Bind physical camera sensor (including macro/aux)
     LaunchedEffect(lensIdx, is1080p, fpsIdx) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
@@ -514,7 +501,6 @@ fun VwfndrMblVideoApp() {
         }
     }
 
-    // Apply live exposure & focus based on VWFNDR MBL A / P / S / M mode
     LaunchedEffect(camera, exposureMode, shutterNorm, isoNorm, evNorm, focusNorm, fpsIdx) {
         val cam = camera ?: return@LaunchedEffect
         val info = Camera2CameraInfo.from(cam.cameraInfo)
@@ -579,13 +565,11 @@ fun VwfndrMblVideoApp() {
                 .padding(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. MINIMAL MBL TOP STRIP (Ratio Pills + Lock Toggle + Film Roll Counter)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // Interactive 6-ratio indicator strip (like MBL website & app)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     MblAspect.entries.forEachIndexed { idx, preset ->
                         val active = idx == aspectIndex
@@ -609,7 +593,6 @@ fun VwfndrMblVideoApp() {
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Subtle keycap lock toggle for rearranging buttons
                     Text(
                         text = if (isEditLocked) "LOCKED" else "ARRANGE",
                         fontSize = 10.sp,
@@ -625,7 +608,6 @@ fun VwfndrMblVideoApp() {
                             .padding(horizontal = 7.dp, vertical = 3.dp)
                     )
 
-                    // Film Roll / Clip Drawer trigger
                     Text(
                         text = "ROLL ${recordedClips.size}",
                         fontSize = 10.sp,
@@ -645,8 +627,6 @@ fun VwfndrMblVideoApp() {
                 }
             }
 
-            // 2. SIGNATURE VWFNDR + MBL MORPHING VIEWFINDER
-            // Drag Left/Right: morphs aspect ratio | Drag Up/Down: opens Film Roll
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -697,7 +677,6 @@ fun VwfndrMblVideoApp() {
                                     .background(activeGrade.previewOverlay)
                             )
                         }
-                        // Minimal corner framing reticle
                         ViewfinderReticleOverlay(
                             aspectLabel = currentAspect.label,
                             gradeLabel = activeGrade.label,
@@ -707,7 +686,6 @@ fun VwfndrMblVideoApp() {
                 }
             }
 
-            // 3. FILM GRADE PRESET PILLS (Natural / Nihon / B+W / Kodak / S16)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -740,8 +718,6 @@ fun VwfndrMblVideoApp() {
                 }
             }
 
-            // 4. VWFNDR + MBL TACTILE SLIDING KEYCAP BLOCKS (2 ROWS OF 4)
-            // Slide horizontally directly ON any parameter keycap to scrub its value!
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 blockOrder.chunked(4).forEachIndexed { rowIdx, rowBlocks ->
                     Row(
@@ -817,7 +793,6 @@ fun VwfndrMblVideoApp() {
                 }
             }
 
-            // 5. ICONIC LARGE TACTILE SHUTTER DECK (VWFNDR MBL Signature Hardware Shutter)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -825,7 +800,6 @@ fun VwfndrMblVideoApp() {
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Big Physical-Feel Shutter / Clip Trigger
                 Box(
                     modifier = Modifier
                         .weight(1f)
@@ -857,12 +831,11 @@ fun VwfndrMblVideoApp() {
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        // Tactile shutter dot
                         Box(
                             modifier = Modifier
                                 .size(18.dp)
                                 .background(
-                                    if (isRecording) MblAccentOrange else MblAccentOrange,
+                                    MblAccentOrange,
                                     if (isRecording) RoundedCornerShape(4.dp) else CircleShape
                                 )
                         )
@@ -876,7 +849,6 @@ fun VwfndrMblVideoApp() {
                     }
                 }
 
-                // Quick Film Roll / Stitch Keycap
                 if (recordedClips.isNotEmpty()) {
                     Box(
                         modifier = Modifier
@@ -909,7 +881,6 @@ fun VwfndrMblVideoApp() {
             }
         }
 
-        // FILM ROLL TIMELINE & REORDER SHEET
         if (showRollDrawer) {
             MblFilmRollSheet(
                 clips = recordedClips,
@@ -965,21 +936,16 @@ fun ViewfinderReticleOverlay(
     lensInfo: String
 ) {
     Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
-        // Subtle Japanese-camera style viewfinder corner ticks
         Canvas(modifier = Modifier.fillMaxSize()) {
             val tick = 10.dp.toPx()
             val stroke = 1.dp.toPx()
             val c = Color.White.copy(alpha = 0.55f)
-            // Top-left
             drawLine(c, Offset(0f, 0f), Offset(tick, 0f), stroke)
             drawLine(c, Offset(0f, 0f), Offset(0f, tick), stroke)
-            // Top-right
             drawLine(c, Offset(size.width, 0f), Offset(size.width - tick, 0f), stroke)
             drawLine(c, Offset(size.width, 0f), Offset(size.width, tick), stroke)
-            // Bottom-left
             drawLine(c, Offset(0f, size.height), Offset(tick, size.height), stroke)
             drawLine(c, Offset(0f, size.height), Offset(0f, size.height - tick), stroke)
-            // Bottom-right
             drawLine(c, Offset(size.width, size.height), Offset(size.width - tick, size.height), stroke)
             drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - tick), stroke)
         }
@@ -1034,7 +1000,6 @@ fun MblTactileKeycap(
     val haptics = LocalHapticFeedback.current
     var tickAccumulator by remember { mutableFloatStateOf(0f) }
 
-    // VWFNDR MBL authentic behavior: controls grey out when automated in current Priority Mode
     val isActiveInMode = when (blockId) {
         MblBlockId.MODE -> true
         MblBlockId.SHUTTER -> exposureMode == ExposureMode.SHUTTER || exposureMode == ExposureMode.MANUAL
@@ -1188,7 +1153,7 @@ fun MblTactileKeycap(
                     )
                     if (scrubbable && isActiveInMode) {
                         Text(
-                            text = "↔",
+                            text = "<>",
                             fontSize = 9.sp,
                             color = MblAccentOrange,
                             fontWeight = FontWeight.Bold
@@ -1329,24 +1294,26 @@ fun MblFilmRollSheet(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = "↑",
+                                text = "UP",
                                 color = if (index > 0) MblInkPrimary else MblBorderHairline,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
                                 modifier = Modifier
                                     .background(MblKeycapDim, RoundedCornerShape(4.dp))
                                     .clickable(enabled = index > 0 && !isExporting) { onMoveUp(index) }
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                             Text(
-                                text = "↓",
+                                text = "DN",
                                 color = if (index < clips.lastIndex) MblInkPrimary else MblBorderHairline,
                                 fontFamily = FontFamily.Monospace,
                                 fontWeight = FontWeight.Bold,
+                                fontSize = 10.sp,
                                 modifier = Modifier
                                     .background(MblKeycapDim, RoundedCornerShape(4.dp))
                                     .clickable(enabled = index < clips.lastIndex && !isExporting) { onMoveDown(index) }
-                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                         Text(
