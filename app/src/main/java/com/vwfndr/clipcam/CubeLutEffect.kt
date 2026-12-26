@@ -78,7 +78,9 @@ private class CubeLutShaderProgram(
             program.use()
             program.setSamplerTexIdUniform("uTexSampler", inputTexId, 0)
             program.setSamplerTexIdUniform("uLutSampler", lutTextureId, 1)
-            program.setFloatUniform("uLutSize", LUT_SIZE.toFloat())
+            program.setFloatUniform("uLutSize", lut.size.toFloat())
+            program.setFloatsUniform("uDomainMin", lut.domainMin)
+            program.setFloatsUniform("uDomainMax", lut.domainMax)
             program.bindAttributesAndUniforms()
             GLES20.glDrawArrays(GLES20.GL_TRIANGLE_STRIP, 0, 4)
         } catch (e: GlUtil.GlException) {
@@ -96,7 +98,5 @@ private class CubeLutShaderProgram(
     }
 
     companion object {
-        // All supplied Camizzy LUTs are 33x33x33.
-        private const val LUT_SIZE = 33
     }
 }
