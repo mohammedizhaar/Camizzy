@@ -4,6 +4,8 @@ varying vec2 vTexSamplingCoord;
 uniform sampler2D uTexSampler;
 uniform sampler2D uLutSampler;
 uniform float uLutSize;
+uniform vec3 uDomainMin;
+uniform vec3 uDomainMax;
 
 vec3 linearToSrgb(vec3 c) {
     vec3 low = c * 12.92;
@@ -27,7 +29,8 @@ vec3 sampleSlice(vec3 color, float blueSlice) {
 void main() {
     vec4 source = texture2D(uTexSampler, vTexSamplingCoord);
     // Media3 supplies linear BT.709 pixels; the .cube files use display-referred sRGB.
-    vec3 color = clamp(linearToSrgb(source.rgb), 0.0, 1.0);
+    vec3 srgb = linearToSrgb(source.rgb);
+    vec3 color = clamp((srgb - uDomainMin) / max(uDomainMax - uDomainMin, vec3(0.000001)), 0.0, 1.0);
     float blue = color.b * (uLutSize - 1.0);
     float lowSlice = floor(blue);
     float highSlice = min(lowSlice + 1.0, uLutSize - 1.0);
