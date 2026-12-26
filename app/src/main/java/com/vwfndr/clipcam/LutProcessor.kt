@@ -66,26 +66,26 @@ data class CubeLut(
     }
 
     fun apply(bitmap: Bitmap): Bitmap {
-        val source = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap else bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        val width = source.width
-        val height = source.height
-        val pixels = IntArray(width * height)
-        source.getPixels(pixels, 0, width, 0, 0, width, height)
-        for (i in pixels.indices) {
-            val color = pixels[i]
-            val result = transform(
-                ((color ushr 16) and 0xFF) / 255f,
-                ((color ushr 8) and 0xFF) / 255f,
-                (color and 0xFF) / 255f
-            )
-            pixels[i] = (color and -0x1000000) or
-                ((result.first.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 16) or
-                ((result.second.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 8) or
-                (result.third.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+        val output = if (bitmap.config == Bitmap.Config.ARGB_8888) bitmap
+            else bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val width = output.width
+        val row = IntArray(width)
+        for (y in 0 until output.height) {
+            output.getPixels(row, 0, width, 0, y, width, 1)
+            for (x in row.indices) {
+                val color = row[x]
+                val result = transform(
+                    ((color ushr 16) and 0xFF) / 255f,
+                    ((color ushr 8) and 0xFF) / 255f,
+                    (color and 0xFF) / 255f
+                )
+                row[x] = (color and -0x1000000) or
+                    ((result.first.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 16) or
+                    ((result.second.coerceIn(0f, 1f) * 255f + 0.5f).toInt() shl 8) or
+                    (result.third.coerceIn(0f, 1f) * 255f + 0.5f).toInt()
+            }
+            output.setPixels(row, 0, width, 0, y, width, 1)
         }
-        val output = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        output.setPixels(pixels, 0, width, 0, 0, width, height)
-        if (source !== bitmap) source.recycle()
         return output
     }
 }
