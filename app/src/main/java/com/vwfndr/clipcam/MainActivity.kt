@@ -787,11 +787,11 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    LaunchedEffect(lensIdx, is1080p, fpsIdx, isPhotoMode) {
+    LaunchedEffect(lensIdx, is1080p, fpsIdx, isPhotoMode, isWideAspect) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
 
-        val previewRatio = if (isPhotoMode) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
+        val previewRatio = if (isWideAspect) AspectRatio.RATIO_16_9 else AspectRatio.RATIO_4_3
         val preview = Preview.Builder()
             .setTargetAspectRatio(previewRatio)
             .build().also {
@@ -959,6 +959,7 @@ fun VwfndrVueCameraApp() {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
                     .clipToBounds()
                     .pointerInput(isRecording) {
                         // Observe at Initial pass so the AndroidView camera preview
@@ -1082,7 +1083,8 @@ fun VwfndrVueCameraApp() {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp)
+                        // Keep the gesture handle above the transparent ruler overlay.
+                        .padding(bottom = 38.dp)
                         .width(44.dp)
                         .height(5.dp)
                         .clip(CircleShape)
@@ -1106,7 +1108,7 @@ fun VwfndrVueCameraApp() {
 
             // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
-                modifier = Modifier.height(if (isLandscapeShooting) 24.dp else 25.dp),
+                modifier = Modifier.height(if (isLandscapeShooting) 22.dp else 24.dp),
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
@@ -1390,7 +1392,7 @@ fun VwfndrVueCameraApp() {
                     // aspect-ratio measurement from pushing controls off-screen.
                     val width = constraints.maxWidth
                     val maxHeight = constraints.maxHeight
-                    val rulerHeight = (if (isLandscapeShooting) 30.dp else 32.dp).roundToPx()
+                    val rulerHeight = (if (isLandscapeShooting) 22.dp else 24.dp).roundToPx()
                     val ruler = measurables[1].measure(
                         androidx.compose.ui.unit.Constraints.fixed(width, rulerHeight)
                     )
@@ -1400,14 +1402,17 @@ fun VwfndrVueCameraApp() {
                             minHeight = 0, maxHeight = maxHeight
                         )
                     )
-                    val previewHeight = (maxHeight - ruler.height - grid.height).coerceAtLeast(0)
+                    // Let the thin ruler float across the lower edge of the viewfinder.
+                    // Only half its height consumes layout space, so controls stay reachable.
+                    val rulerOverlap = ruler.height / 2
+                    val previewHeight = (maxHeight - rulerOverlap - grid.height).coerceAtLeast(0)
                     val preview = measurables[0].measure(
                         androidx.compose.ui.unit.Constraints.fixed(width, previewHeight)
                     )
                     layout(width, maxHeight) {
                         preview.placeRelative(0, 0)
-                        ruler.placeRelative(0, preview.height)
-                        grid.placeRelative(0, preview.height + ruler.height)
+                        ruler.placeRelative(0, (preview.height - rulerOverlap).coerceAtLeast(0))
+                        grid.placeRelative(0, preview.height + rulerOverlap)
                     }
                 }
             }
@@ -1659,9 +1664,8 @@ fun DirectRulerSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(32.dp)
-            .background(Color(0xFF070708))
-            .border(0.5.dp, GridLine)
+            .height(24.dp)
+            .background(Color.Transparent)
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { onDoubleTap() })
             }
@@ -1721,7 +1725,7 @@ fun DirectRulerSlider(
                     color = if (passed) NeonLime.copy(alpha = 0.75f) else Color(0xFF4A4A52),
                     start = Offset(tx, centerY - tickH / 2f),
                     end = Offset(tx, centerY + tickH / 2f),
-                    strokeWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx()
+                    strokeWidth = if (isMajor) 1.35.dp.toPx() else 0.8.dp.toPx()
                 )
             }
 
@@ -1729,11 +1733,11 @@ fun DirectRulerSlider(
                 color = NeonLime,
                 start = Offset(trackStart, centerY),
                 end = Offset(thumbX, centerY),
-                strokeWidth = 2.5.dp.toPx()
+                strokeWidth = 1.4.dp.toPx()
             )
 
-            val thumbW = 14.dp.toPx()
-            val thumbH = 20.dp.toPx()
+            val thumbW = 10.dp.toPx()
+            val thumbH = 16.dp.toPx()
             drawRoundRect(
                 color = NeonLime,
                 topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
