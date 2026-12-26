@@ -2207,7 +2207,7 @@ fun VueVlogEditorScreen(
         }
     }
 }
-
+}
 
 private data class CubeLutData(val size: Int, val rgb: FloatArray)
 private val cubeLutCache = mutableMapOf<String, CubeLutData>()
