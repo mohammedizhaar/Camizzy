@@ -619,6 +619,7 @@ fun VwfndrVueCameraApp() {
     }
     var isExporting by remember { mutableStateOf(false) }
     var isCapturingPhoto by remember { mutableStateOf(false) }
+    var flashEnabled by remember { mutableStateOf(false) }
 
     val currentLens = lensOptions[lensIdx.coerceIn(0, lensOptions.lastIndex)]
     val currentFps = fpsOptions[fpsIdx]
@@ -815,6 +816,21 @@ fun VwfndrVueCameraApp() {
         }
     }
 
+    LaunchedEffect(camera, flashEnabled, isPhotoMode) {
+        val cam = camera ?: return@LaunchedEffect
+        if (!cam.cameraInfo.hasFlashUnit()) {
+            if (flashEnabled) flashEnabled = false
+            return@LaunchedEffect
+        }
+        if (isPhotoMode) {
+            cam.cameraControl.enableTorch(false)
+            imageCapture?.flashMode = if (flashEnabled) ImageCapture.FLASH_MODE_ON else ImageCapture.FLASH_MODE_OFF
+        } else {
+            imageCapture?.flashMode = ImageCapture.FLASH_MODE_OFF
+            cam.cameraControl.enableTorch(flashEnabled)
+        }
+    }
+
     LaunchedEffect(camera, speedNorm, isoNorm, evNorm, focusNorm, fpsIdx, isPhotoMode) {
         val cam = camera ?: return@LaunchedEffect
         val info = Camera2CameraInfo.from(cam.cameraInfo)
@@ -958,7 +974,7 @@ fun VwfndrVueCameraApp() {
                         detectVerticalDragGestures(
                             onDragEnd = {
                                 if (dy < -50f && !isRecording) {
-                                    isSettingsExpanded = true
+                                    if (isSettingsExpanded) showSettingsPage = true else isSettingsExpanded = true
                                 } else if (dy > 50f) {
                                     isSettingsExpanded = false
                                 }
@@ -1374,7 +1390,7 @@ fun VwfndrVueCameraApp() {
                 },
                 onResetExposure = { speedNorm = null; isoNorm = null; focusNorm = null; evNorm = 0.5f },
                 onOpenEditor = { showSettingsPage = false; showVueEditor = true },
-                onClose = { showSettingsPage = false }
+                onClose = { showSettingsPage = false; isSettingsExpanded = true }
             )
         }
 
