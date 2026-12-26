@@ -999,49 +999,7 @@ fun VwfndrVueCameraApp() {
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Top))
                     .clipToBounds()
-                    .pointerInput(isRecording) {
-                        // Observe at Initial pass so the AndroidView camera preview
-                        // cannot consume the horizontal swipe before the parent sees it.
-                        awaitEachGesture {
-                            val down = awaitFirstDown(
-                                requireUnconsumed = false,
-                                pass = PointerEventPass.Initial
-                            )
-                            var totalX = 0f
-                            var totalY = 0f
-                            var openedGallery = false
-                            do {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                    ?: break
-                                totalX += change.position.x - change.previousPosition.x
-                                totalY += change.position.y - change.previousPosition.y
-                                if (!openedGallery && !isRecording &&
-                                    totalX < -72.dp.toPx() &&
-                                    kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.25f
-                                ) {
-                                    openedGallery = true
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    showVueEditor = true
-                                }
-                            } while (event.changes.any { it.pressed })
-                        }
-                    }
-                    .pointerInput(isRecording, isSettingsExpanded, showSettingsPage) {
-                        var dy = 0f
-                        detectVerticalDragGestures(
-                            onDragEnd = {
-                                if (!isRecording && dy < -50.dp.toPx()) {
-                                    if (!isSettingsExpanded) isSettingsExpanded = true
-                                    else showSettingsPage = true
-                                } else if (dy > 50.dp.toPx()) {
-                                    showSettingsPage = false
-                                    isSettingsExpanded = false
-                                }
-                                dy = 0f
-                            }
-                        ) { _, dragAmount -> dy += dragAmount }
-                    }
+
             ) {
                 val previewAspect = if (isWideAspect) 9f / 16f else 3f / 4f
                 Box(
@@ -1340,35 +1298,8 @@ fun VwfndrVueCameraApp() {
                                     }
                                 )
                                 .pointerInput(isPhotoMode, isRecording, isExporting, isCapturingPhoto) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        var totalX = 0f
-                                        var totalY = 0f
-                                        var dragged = false
-                                        var pointerId = down.id
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == pointerId }
-                                                ?: event.changes.firstOrNull()
-                                                ?: break
-                                            totalX += change.position.x - change.previousPosition.x
-                                            totalY += change.position.y - change.previousPosition.y
-                                            if (!dragged && (kotlin.math.abs(totalX) > viewConfiguration.touchSlop ||
-                                                kotlin.math.abs(totalY) > viewConfiguration.touchSlop)) {
-                                                dragged = true
-                                            }
-                                            if (dragged) change.consume()
-                                            pointerId = change.id
-                                            if (!change.pressed) break
-                                        }
-                                        if (dragged && !isRecording && !isExporting && !isCapturingPhoto &&
-                                            kotlin.math.abs(totalX) > 40.dp.toPx() &&
-                                            kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.2f
-                                        ) {
-                                            // Left = camcorder, right = camera.
-                                            isPhotoMode = totalX > 0f
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        } else if (!dragged && !isExporting && !isCapturingPhoto) {
+                                    detectTapGestures(onTap = {
+                                        if (!isExporting && !isCapturingPhoto) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             if (isPhotoMode) {
                                                 captureStillPhoto()
@@ -1379,7 +1310,7 @@ fun VwfndrVueCameraApp() {
                                                 startClipRecording(videoCapture)
                                             }
                                         }
-                                    }
+                                    })
                                 },
                             contentAlignment = Alignment.Center
                         ) {
@@ -1903,30 +1834,6 @@ fun VueVlogEditorScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(BgBlack)
-            .pointerInput(isExporting) {
-                awaitEachGesture {
-                    val down = awaitFirstDown(
-                        requireUnconsumed = false,
-                        pass = PointerEventPass.Initial
-                    )
-                    var totalX = 0f
-                    var totalY = 0f
-                    var returnedToCamera = false
-                    do {
-                        val event = awaitPointerEvent(PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        totalX += change.position.x - change.previousPosition.x
-                        totalY += change.position.y - change.previousPosition.y
-                        if (!returnedToCamera && !isExporting &&
-                            totalX > 72.dp.toPx() &&
-                            kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.25f
-                        ) {
-                            returnedToCamera = true
-                            onClose()
-                        }
-                    } while (event.changes.any { it.pressed })
-                }
-            }
     ) {
         Row(
             modifier = Modifier
