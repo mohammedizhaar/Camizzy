@@ -179,8 +179,7 @@ data class RecordedClip(
     val lensLabel: String,
     val durationSec: Float,
     val thumbnail: Bitmap?,
-    val slowShutter: Boolean = false,
-    val slowShutterStrength: Float = 0.5f,
+
     val trimStartMs: Long = 0L,
     val trimEndMs: Long = -1L
 )
@@ -232,8 +231,6 @@ fun saveDraftsManifest(context: Context, clips: List<RecordedClip>) {
                 put("is1080p", c.is1080p)
                 put("lensLabel", c.lensLabel)
                 put("durationSec", c.durationSec.toDouble())
-                put("slowShutter", c.slowShutter)
-                put("slowShutterStrength", c.slowShutterStrength.toDouble())
                 put("trimStartMs", c.trimStartMs)
                 put("trimEndMs", c.trimEndMs)
             }
@@ -275,8 +272,6 @@ fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
                             lensLabel = obj.optString("lensLabel", "25MM"),
                             durationSec = obj.optDouble("durationSec", meta.first.toDouble()).toFloat(),
                             thumbnail = meta.second,
-                            slowShutter = obj.optBoolean("slowShutter", false),
-                            slowShutterStrength = obj.optDouble("slowShutterStrength", 0.5).toFloat().coerceIn(0f, 1f),
                             trimStartMs = obj.optLong("trimStartMs", 0L),
                             trimEndMs = obj.optLong("trimEndMs", -1L)
                         )
@@ -582,8 +577,6 @@ fun VwfndrVueCameraApp() {
     var lensIdx by remember { mutableIntStateOf(0) }
 
     var activeFilter by remember { mutableStateOf(FilmFilter.NATURAL) }
-    var slowShutterEnabled by remember { mutableStateOf(false) }
-    var slowShutterStrength by remember { mutableFloatStateOf(0.5f) }
 
     var activeDialTarget by remember { mutableStateOf(DialTarget.EV) }
     var speedNorm by remember { mutableStateOf<Float?>(null) }
@@ -633,29 +626,11 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    val slowShutterFrames = remember { mutableStateListOf<Bitmap>() }
-    LaunchedEffect(slowShutterEnabled) {
-        slowShutterFrames.forEach { runCatching { it.recycle() } }
-        slowShutterFrames.clear()
-        if (slowShutterEnabled) {
-            while (slowShutterEnabled) {
-                delay(90L)
-                val frame = runCatching { previewView.bitmap?.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
-                if (frame != null) {
-                    slowShutterFrames.add(frame)
-                    while (slowShutterFrames.size > 5) slowShutterFrames.removeAt(0).recycle()
-                }
-            }
-        }
-    }
-
     fun startClipRecording(vc: VideoCapture<Recorder>?) {
         val capture = vc ?: return
         val draftFile = File(getDraftsDir(context), "draft_${System.currentTimeMillis()}.mp4")
         val outputOptions = FileOutputOptions.Builder(draftFile).build()
         val capFilter = activeFilter
-        val capSlowShutter = slowShutterEnabled
-        val capSlowShutterStrength = slowShutterStrength
         val capFps = currentFps
         val cap1080 = is1080p && !currentLens.isMacro
         val capLens = currentLens.mmLabel
@@ -678,8 +653,6 @@ fun VwfndrVueCameraApp() {
                                 file = draftFile,
                                 filter = capFilter,
                                 targetFps = capFps,
-                                slowShutter = capSlowShutter,
-                                slowShutterStrength = capSlowShutterStrength,
                                 is1080p = cap1080,
                                 lensLabel = capLens,
                                 durationSec = meta.first,
@@ -1013,19 +986,6 @@ fun VwfndrVueCameraApp() {
                         }
                     }
                 )
-                if (slowShutterEnabled && slowShutterFrames.isNotEmpty()) {
-                    // Multi-frame temporal trail: older frames are progressively
-                    // fainter, producing a smooth motion-blend preview.
-                    slowShutterFrames.forEachIndexed { index, frame ->
-                        Image(
-                            bitmap = frame.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = ((0.025f + index * 0.018f) * slowShutterStrength * 2.2f).coerceIn(0.01f, 0.34f),
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
                 if (activeFilter.overlay != Color.Transparent) {
                     Box(
                         modifier = Modifier
@@ -1374,10 +1334,6 @@ fun VwfndrVueCameraApp() {
                 onClipDuration = { clipDurIdx = clipDurations.indexOf(it).coerceAtLeast(0) },
                 isPhotoMode = isPhotoMode,
                 onPhotoMode = { isPhotoMode = it },
-                slowShutterEnabled = slowShutterEnabled,
-                onSlowShutter = { slowShutterEnabled = it },
-                slowShutterStrength = slowShutterStrength,
-                onSlowShutterStrength = { slowShutterStrength = it },
                 orientationLock = orientationLock,
                 onOrientationLock = { selected ->
                     orientationLock = selected
@@ -1407,10 +1363,6 @@ fun VwfndrVueCameraApp() {
                 },
                 onChangeClipFilter = { idx, newFilter ->
                     recordedClips[idx] = recordedClips[idx].copy(filter = newFilter)
-                    saveDraftsManifest(context, recordedClips)
-                },
-                onChangeClipSlowShutter = { idx, enabled, strength ->
-                    recordedClips[idx] = recordedClips[idx].copy(slowShutter = enabled, slowShutterStrength = strength.coerceIn(0f, 1f))
                     saveDraftsManifest(context, recordedClips)
                 },
                 onChangeClipTrim = { idx, startMs, endMs ->
@@ -1521,10 +1473,6 @@ fun CameraSettingsPage(
     onPhotoMode: (Boolean) -> Unit,
     orientationLock: String,
     onOrientationLock: (String) -> Unit,
-    slowShutterEnabled: Boolean,
-    onSlowShutter: (Boolean) -> Unit,
-    slowShutterStrength: Float,
-    onSlowShutterStrength: (Float) -> Unit,
     onResetExposure: () -> Unit,
     onOpenEditor: () -> Unit,
     onClose: () -> Unit
@@ -1559,11 +1507,6 @@ fun CameraSettingsPage(
                     }
                 }
             }
-            Text("LOOKS & MOTION", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            SettingsChoiceRow("SLOW SHUTTER BLEND", if (slowShutterEnabled) "ON" else "OFF", "LIVE PREVIEW • EDITOR PREVIEW") { onSlowShutter(!slowShutterEnabled) }
-            Text("BLEND STRENGTH  ${(slowShutterStrength * 100).roundToInt()}%", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-            Slider(value = slowShutterStrength, onValueChange = onSlowShutterStrength, valueRange = 0f..1f, enabled = slowShutterEnabled)
-            Text("Higher values create a stronger motion trail. This affects the live viewfinder and editor playback preview; export still needs a frame-accumulation video effect.", color = TextDim, fontSize = 10.sp)
             Text("VIDEO QUALITY", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             SettingsChoiceRow("RESOLUTION", if (is1080p) "1080P" else "720P", "TAP TO CHANGE") { onResolution(!is1080p) }
             SettingsChoiceRow("FRAME RATE", "$currentFps FPS", "NEXT AVAILABLE • LOW FPS APPLIED ON EXPORT") { onFps(fpsOptions[(fpsOptions.indexOf(currentFps) + 1) % fpsOptions.size]) }
@@ -1714,7 +1657,6 @@ fun VueVlogEditorScreen(
     isExporting: Boolean,
     onReorder: (Int, Int) -> Unit,
     onChangeClipFilter: (Int, FilmFilter) -> Unit,
-    onChangeClipSlowShutter: (Int, Boolean, Float) -> Unit,
     onChangeClipTrim: (Int, Long, Long) -> Unit,
     onDeleteClip: (Int) -> Unit,
     onClose: () -> Unit,
@@ -1727,43 +1669,10 @@ fun VueVlogEditorScreen(
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var playbackPositionMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
-    val editorBlendFrames = remember { mutableStateListOf<Bitmap>() }
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     val activeClip = clips.getOrNull(safeIdx)
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
-
-    // Sample a few earlier frames from the selected clip and layer them over
-    // VideoView to provide a temporal-blend preview while the clip is playing.
-    LaunchedEffect(activeClip?.id, activeClip?.slowShutter, activeClip?.slowShutterStrength, isPlaying) {
-        editorBlendFrames.forEach { runCatching { it.recycle() } }
-        editorBlendFrames.clear()
-        val clip = activeClip
-        if (clip != null && clip.slowShutter && clip.slowShutterStrength > 0f && isPlaying) {
-            val retriever = MediaMetadataRetriever()
-            try {
-                withContext(Dispatchers.IO) { retriever.setDataSource(clip.file.absolutePath) }
-                while (isPlaying && activeClip?.id == clip.id) {
-                    val positionMs = videoViewRef?.currentPosition?.toLong() ?: 0L
-                    val offsets = listOf(360L, 240L, 120L)
-                    val sampled = withContext(Dispatchers.IO) {
-                        offsets.mapNotNull { offset ->
-                            if (positionMs <= offset) null else runCatching {
-                                retriever.getFrameAtTime((positionMs - offset) * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)?.copy(Bitmap.Config.ARGB_8888, false)
-                            }.getOrNull()
-                        }
-                    }
-                    editorBlendFrames.forEach { runCatching { it.recycle() } }
-                    editorBlendFrames.clear()
-                    editorBlendFrames.addAll(sampled)
-                    delay(140L)
-                }
-            } catch (_: Exception) {
-            } finally {
-                withContext(Dispatchers.IO) { runCatching { retriever.release() } }
-            }
-        }
-    }
 
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
@@ -1875,17 +1784,6 @@ fun VueVlogEditorScreen(
                             .background(activeClip.filter.overlay)
                     )
                 }
-                if (activeClip.slowShutter && activeClip.slowShutterStrength > 0f) {
-                    editorBlendFrames.forEachIndexed { index, frame ->
-                        Image(
-                            bitmap = frame.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            alpha = (activeClip.slowShutterStrength * (0.10f + index * 0.055f)).coerceIn(0f, 0.30f),
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                }
                 if (!isPlaying) {
                     Box(
                         modifier = Modifier
@@ -1980,16 +1878,6 @@ fun VueVlogEditorScreen(
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                SettingsChoiceRow("SLOW SHUTTER BLEND", if (activeClip.slowShutter) "ON" else "OFF", "EDITOR PLAYBACK PREVIEW") {
-                    onChangeClipSlowShutter(safeIdx, !activeClip.slowShutter, activeClip.slowShutterStrength)
-                }
-                Text("BLEND STRENGTH  ${(activeClip.slowShutterStrength * 100).roundToInt()}%", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Slider(
-                    value = activeClip.slowShutterStrength,
-                    onValueChange = { onChangeClipSlowShutter(safeIdx, activeClip.slowShutter, it) },
-                    valueRange = 0f..1f,
-                    enabled = activeClip.slowShutter && !isExporting
-                )
                 Box(Modifier.fillMaxWidth().height(1.dp).background(GridLine))
                 Text("TRIM START  ${String.format(Locale.US, "%.2fs", trimStart / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                 Slider(
