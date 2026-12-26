@@ -96,6 +96,8 @@ import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
 import kotlinx.coroutines.delay
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Locale
@@ -183,6 +185,94 @@ private val TextBright = Color(0xFFFFFFFF)
 private val TextDim = Color(0xFF66666E)
 private val NeonLime = Color(0xFFC8E655)
 private val RecRed = Color(0xFFFF3B30)
+
+fun getDraftsDir(context: Context): File {
+    val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
+    return File(base, "drafts").apply { if (!exists()) mkdirs() }
+}
+
+fun saveDraftsManifest(context: Context, clips: List<RecordedClip>) {
+    try {
+        val dir = getDraftsDir(context)
+        val arr = JSONArray()
+        for (c in clips) {
+            if (!c.file.exists()) continue
+            val obj = JSONObject().apply {
+                put("id", c.id)
+                put("fileName", c.file.name)
+                put("filter", c.filter.name)
+                put("targetFps", c.targetFps)
+                put("is1080p", c.is1080p)
+                put("lensLabel", c.lensLabel)
+                put("durationSec", c.durationSec.toDouble())
+            }
+            arr.put(obj)
+        }
+        File(dir, "drafts_manifest.json").writeText(arr.toString())
+    } catch (_: Exception) {
+    }
+}
+
+fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
+    val dir = getDraftsDir(context)
+    val manifest = File(dir, "drafts_manifest.json")
+    val result = mutableListOf<RecordedClip>()
+    val seenNames = mutableSetOf<String>()
+
+    if (manifest.exists()) {
+        try {
+            val arr = JSONArray(manifest.readText())
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                val name = obj.optString("fileName")
+                val file = File(dir, name)
+                if (file.exists() && file.length() > 0L) {
+                    val meta = extractClipMetadata(file)
+                    val filterName = obj.optString("filter", FilmFilter.RAW.name)
+                    val filter = FilmFilter.entries.firstOrNull { it.name == filterName } ?: FilmFilter.RAW
+                    result.add(
+                        RecordedClip(
+                            id = obj.optLong("id", System.nanoTime() + i),
+                            file = file,
+                            filter = filter,
+                            targetFps = obj.optInt("targetFps", 24),
+                            is1080p = obj.optBoolean("is1080p", true),
+                            lensLabel = obj.optString("lensLabel", "25MM"),
+                            durationSec = obj.optDouble("durationSec", meta.first.toDouble()).toFloat(),
+                            thumbnail = meta.second
+                        )
+                    )
+                    seenNames.add(name)
+                }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    val extraFiles = dir.listFiles { f -> f.isFile && f.extension.equals("mp4", ignoreCase = true) && f.name !in seenNames }
+        ?.sortedBy { it.lastModified() }
+        ?: emptyList()
+
+    for (f in extraFiles) {
+        if (f.length() > 0L) {
+            val meta = extractClipMetadata(f)
+            result.add(
+                RecordedClip(
+                    id = System.nanoTime(),
+                    file = f,
+                    filter = FilmFilter.RAW,
+                    targetFps = 24,
+                    is1080p = true,
+                    lensLabel = "25MM",
+                    durationSec = meta.first,
+                    thumbnail = meta.second
+                )
+            )
+        }
+    }
+
+    return result
+}
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -353,7 +443,11 @@ fun VwfndrVueCameraApp() {
     var resumeAfterLensSwitch by remember { mutableStateOf(false) }
     var clipProgress by remember { mutableFloatStateOf(0f) }
 
-    val recordedClips = remember { mutableStateListOf<RecordedClip>() }
+    val recordedClips = remember {
+        mutableStateListOf<RecordedClip>().apply {
+            addAll(loadDraftsFromDisk(context))
+        }
+    }
     var isExporting by remember { mutableStateOf(false) }
 
     val currentLens = lensOptions[lensIdx.coerceIn(0, lensOptions.lastIndex)]
@@ -381,8 +475,8 @@ fun VwfndrVueCameraApp() {
 
     fun startClipRecording(vc: VideoCapture<Recorder>?) {
         val capture = vc ?: return
-        val tempFile = File(context.cacheDir, "vue_${System.currentTimeMillis()}.mp4")
-        val outputOptions = FileOutputOptions.Builder(tempFile).build()
+        val draftFile = File(getDraftsDir(context), "draft_${System.currentTimeMillis()}.mp4")
+        val outputOptions = FileOutputOptions.Builder(draftFile).build()
         val capFilter = activeFilter
         val capFps = if (activeFilter.isSlowShutter) currentFps.coerceAtMost(8) else currentFps
         val cap1080 = is1080p && !currentLens.isMacro
@@ -398,12 +492,12 @@ fun VwfndrVueCameraApp() {
                 if (event is VideoRecordEvent.Finalize) {
                     isRecording = false
                     clipProgress = 0f
-                    if (!event.hasError() && tempFile.exists() && tempFile.length() > 0L) {
-                        val meta = extractClipMetadata(tempFile)
+                    if (!event.hasError() && draftFile.exists() && draftFile.length() > 0L) {
+                        val meta = extractClipMetadata(draftFile)
                         recordedClips.add(
                             RecordedClip(
                                 id = System.nanoTime(),
-                                file = tempFile,
+                                file = draftFile,
                                 filter = capFilter,
                                 targetFps = capFps,
                                 is1080p = cap1080,
@@ -412,6 +506,9 @@ fun VwfndrVueCameraApp() {
                                 thumbnail = meta.second
                             )
                         )
+                        saveDraftsManifest(context, recordedClips)
+                    } else {
+                        draftFile.delete()
                     }
                     if (resumeAfterLensSwitch) {
                         resumeAfterLensSwitch = false
@@ -568,7 +665,7 @@ fun VwfndrVueCameraApp() {
             .systemBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE RIGHT TO OPEN GALLERY/EDITOR)
+            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE RIGHT FOR GALLERY/EDITOR)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -632,7 +729,7 @@ fun VwfndrVueCameraApp() {
                             .padding(horizontal = 8.dp, vertical = 4.dp)
                     ) {
                         Text(
-                            text = "CLIPS (${recordedClips.size}) →",
+                            text = "DRAFTS (${recordedClips.size}) →",
                             color = NeonLime,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
@@ -712,7 +809,7 @@ fun VwfndrVueCameraApp() {
                 }
             )
 
-            // 3. CLEAN 4-ROW BUTTON GRID (ROW 1-2 ALWAYS VISIBLE, ROW 3-4 IN EXPANDED DOCK)
+            // 3. CLEAN 3-ROW BUTTON GRID (NO EXTRA BOTTOM ROW)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -775,7 +872,7 @@ fun VwfndrVueCameraApp() {
                     )
                 }
 
-                // ROW 2: LENS (1 col) | FILTER (1 col) | WIDE SHUTTER BUTTON (covers 2 cols)
+                // ROW 2: LENS | FILTER | WIDE SHUTTER BUTTON (covers 2 tiles)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -863,96 +960,53 @@ fun VwfndrVueCameraApp() {
                 }
             }
 
-            // SLIDE-UP EXPANDED ROWS (ROW 3 & ROW 4)
+            // ROW 3 (SLIDE-UP SETTINGS DOCK): RESOLUTION | FRAME RATE | CLIP LENGTH
             AnimatedVisibility(
                 visible = isSettingsExpanded && !isRecording,
                 enter = expandVertically(expandFrom = Alignment.Bottom),
                 exit = shrinkVertically(shrinkTowards = Alignment.Bottom)
             ) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .height(78.dp)
                         .background(GridLine)
                         .padding(top = 1.dp),
-                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                    horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    // ROW 3: RESOLUTION | FRAME RATE | CLIP LENGTH (mapped to slider)
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(78.dp),
-                        horizontalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        VwfndrGridCell(
-                            modifier = Modifier.weight(1f),
-                            topLabel = "RESOLUTION",
-                            mainValue = if (is1080p) "1080P" else "720P",
-                            isSelected = false,
-                            isDimmed = false,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                is1080p = !is1080p
-                            }
-                        )
-                        VwfndrGridCell(
-                            modifier = Modifier.weight(1f),
-                            topLabel = "FRAME RATE",
-                            mainValue = "${currentFps} FPS",
-                            isSelected = false,
-                            isDimmed = false,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                fpsIdx = (fpsIdx + 1) % fpsOptions.size
-                            }
-                        )
-                        VwfndrGridCell(
-                            modifier = Modifier.weight(1f),
-                            topLabel = "CLIP LENGTH",
-                            mainValue = clipButtonValue,
-                            isSelected = activeDialTarget == DialTarget.CLIP,
-                            isDimmed = false,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                activeDialTarget = DialTarget.CLIP
-                            }
-                        )
-                    }
-
-                    // ROW 4: GALLERY / EDITOR | RESET ALL
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(68.dp),
-                        horizontalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        VwfndrGridCell(
-                            modifier = Modifier.weight(1f),
-                            topLabel = "GALLERY",
-                            mainValue = "${recordedClips.size} CLIPS",
-                            isSelected = recordedClips.isNotEmpty(),
-                            isDimmed = recordedClips.isEmpty(),
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showVueEditor = true
-                            }
-                        )
-                        VwfndrGridCell(
-                            modifier = Modifier.weight(1f),
-                            topLabel = "CONTROLS",
-                            mainValue = "RESET",
-                            isSelected = false,
-                            isDimmed = false,
-                            onClick = {
-                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                speedNorm = null
-                                isoNorm = null
-                                evNorm = 0.5f
-                                focusNorm = null
-                                activeFilter = FilmFilter.RAW
-                                activeDialTarget = DialTarget.EV
-                            }
-                        )
-                    }
+                    VwfndrGridCell(
+                        modifier = Modifier.weight(1f),
+                        topLabel = "RESOLUTION",
+                        mainValue = if (is1080p) "1080P" else "720P",
+                        isSelected = false,
+                        isDimmed = false,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            is1080p = !is1080p
+                        }
+                    )
+                    VwfndrGridCell(
+                        modifier = Modifier.weight(1f),
+                        topLabel = "FRAME RATE",
+                        mainValue = "${currentFps} FPS",
+                        isSelected = false,
+                        isDimmed = false,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            fpsIdx = (fpsIdx + 1) % fpsOptions.size
+                        }
+                    )
+                    VwfndrGridCell(
+                        modifier = Modifier.weight(1f),
+                        topLabel = "CLIP LENGTH",
+                        mainValue = clipButtonValue,
+                        isSelected = activeDialTarget == DialTarget.CLIP,
+                        isDimmed = false,
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeDialTarget = DialTarget.CLIP
+                        }
+                    )
                 }
             }
         }
@@ -965,14 +1019,17 @@ fun VwfndrVueCameraApp() {
                     if (fromIdx in recordedClips.indices && toIdx in recordedClips.indices && fromIdx != toIdx) {
                         val item = recordedClips.removeAt(fromIdx)
                         recordedClips.add(toIdx, item)
+                        saveDraftsManifest(context, recordedClips)
                     }
                 },
                 onChangeClipFilter = { idx, newFilter ->
                     recordedClips[idx] = recordedClips[idx].copy(filter = newFilter)
+                    saveDraftsManifest(context, recordedClips)
                 },
                 onDeleteClip = { idx ->
                     val removed = recordedClips.removeAt(idx)
                     removed.file.delete()
+                    saveDraftsManifest(context, recordedClips)
                 },
                 onClose = { if (!isExporting) showVueEditor = false },
                 onExport = {
@@ -984,8 +1041,6 @@ fun VwfndrVueCameraApp() {
                             isExporting = false
                             Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
                             if (success) {
-                                recordedClips.forEach { it.file.delete() }
-                                recordedClips.clear()
                                 showVueEditor = false
                             }
                         }
@@ -1197,7 +1252,7 @@ fun VueVlogEditorScreen(
                 modifier = Modifier.clickable(enabled = !isExporting) { onClose() }
             )
             Text(
-                text = "${clips.size} CLIPS • ${String.format(Locale.US, "%.1fS", totalDuration)}",
+                text = "${clips.size} DRAFTS • ${String.format(Locale.US, "%.1fS", totalDuration)}",
                 color = TextDim,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp
@@ -1282,7 +1337,7 @@ fun VueVlogEditorScreen(
                 )
             } else {
                 Text(
-                    text = "NO CLIPS YET\nSHOOT CLIPS TO PLAYBACK & STITCH",
+                    text = "NO DRAFTS YET\nSHOOT CLIPS TO PLAYBACK & STITCH",
                     color = TextDim,
                     textAlign = TextAlign.Center,
                     fontSize = 14.sp
