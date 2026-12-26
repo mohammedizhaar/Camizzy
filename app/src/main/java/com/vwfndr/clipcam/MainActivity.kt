@@ -2089,25 +2089,11 @@ fun VueVlogEditorScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "CLIPS  •  DRAG TO REORDER",
+                        text = "CLIPS",
                         color = TextDim,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
-                    Text(
-                        text = "DELETE CLIP",
-                        color = RecRed,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(Color(0xFF2A1212), RoundedCornerShape(4.dp))
-                            .clickable(enabled = !isExporting) {
-                                onDeleteClip(safeIdx)
-                                selectedIdx = (safeIdx - 1).coerceAtLeast(0)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
 
                 val itemWidthPx = with(density) { 78.dp.toPx() }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -2162,7 +2148,7 @@ fun VueVlogEditorScreen(
                                         }
                                     )
                                 }
-                                .clickable { selectedIdx = idx }
+                                .clickable { selectedIdx = idx; showTrimControls = false }
                         ) {
                             if (clip.thumbnail != null) {
                                 Image(
