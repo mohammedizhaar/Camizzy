@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
@@ -76,8 +77,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -561,6 +564,7 @@ fun VwfndrVueCameraApp() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
+    val isLandscapeShooting = orientationLock == "LANDSCAPE"
 
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
@@ -904,16 +908,32 @@ fun VwfndrVueCameraApp() {
                     .fillMaxWidth()
                     .clipToBounds()
                     .pointerInput(isRecording) {
-                        var dx = 0f
-                        detectHorizontalDragGestures(
-                            onDragEnd = {
-                                if (dx > 65f && !isRecording) {
+                        // Observe at Initial pass so the AndroidView camera preview
+                        // cannot consume the horizontal swipe before the parent sees it.
+                        awaitEachGesture {
+                            val down = awaitFirstDown(
+                                requireUnconsumed = false,
+                                pass = PointerEventPass.Initial
+                            )
+                            var totalX = 0f
+                            var totalY = 0f
+                            var openedGallery = false
+                            do {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: break
+                                totalX += change.position.x - change.previousPosition.x
+                                totalY += change.position.y - change.previousPosition.y
+                                if (!openedGallery && !isRecording &&
+                                    totalX > 72.dp.toPx() &&
+                                    totalX > kotlin.math.abs(totalY) * 1.25f
+                                ) {
+                                    openedGallery = true
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     showVueEditor = true
                                 }
-                                dx = 0f
-                            }
-                        ) { _, dragAmount -> dx += dragAmount }
+                            } while (event.changes.any { it.pressed })
+                        }
                     }
                     .pointerInput(isRecording) {
                         var dy = 0f
@@ -1079,6 +1099,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = speedButtonValue,
                         isSelected = activeDialTarget == DialTarget.SHUTTER,
                         isDimmed = speedNorm == null && activeDialTarget != DialTarget.SHUTTER,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.SHUTTER
@@ -1091,6 +1112,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = evButtonValue,
                         isSelected = activeDialTarget == DialTarget.EV,
                         isDimmed = false,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.EV
@@ -1102,6 +1124,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = isoButtonValue,
                         isSelected = activeDialTarget == DialTarget.ISO,
                         isDimmed = isoNorm == null && activeDialTarget != DialTarget.ISO,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.ISO
@@ -1114,6 +1137,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = focusButtonValue,
                         isSelected = activeDialTarget == DialTarget.FOCUS,
                         isDimmed = focusNorm == null && activeDialTarget != DialTarget.FOCUS,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.FOCUS
@@ -1135,6 +1159,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = currentLens.mmLabel,
                         isSelected = false,
                         isDimmed = false,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             if (isRecording) {
@@ -1151,6 +1176,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = activeFilter.label,
                         isSelected = activeFilter != FilmFilter.NATURAL,
                         isDimmed = false,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             val next = (activeFilter.ordinal + 1) % FilmFilter.entries.size
@@ -1181,9 +1207,15 @@ fun VwfndrVueCameraApp() {
                     ) {
                         Box(
                             modifier = Modifier
-                                .then(if (isPhotoMode) Modifier.size(66.dp) else Modifier.fillMaxSize())
+                                .fillMaxSize()
                                 .clip(CircleShape)
-                                .background(if (isRecording) RecRed else NeonLime)
+                                .background(
+                                    when {
+                                        isRecording -> RecRed
+                                        isPhotoMode -> Color(0xFF35B7A5)
+                                        else -> NeonLime
+                                    }
+                                )
                                 .clickable(enabled = !isExporting && !isCapturingPhoto) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (isPhotoMode) {
@@ -1243,6 +1275,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = if (is1080p) "1080P" else "720P",
                         isSelected = false,
                         isDimmed = false,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             is1080p = !is1080p
@@ -1254,6 +1287,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = "${currentFps} FPS",
                         isSelected = false,
                         isDimmed = false,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             fpsIdx = (fpsIdx + 1) % fpsOptions.size
@@ -1265,6 +1299,7 @@ fun VwfndrVueCameraApp() {
                         mainValue = clipButtonValue,
                         isSelected = activeDialTarget == DialTarget.CLIP,
                         isDimmed = false,
+                        rotateText = isLandscapeShooting,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.CLIP
@@ -1357,6 +1392,7 @@ fun VwfndrGridCell(
     mainValue: String,
     isSelected: Boolean,
     isDimmed: Boolean,
+    rotateText: Boolean = false,
     onClick: () -> Unit
 ) {
     Box(
@@ -1366,21 +1402,44 @@ fun VwfndrGridCell(
             .clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
-        Text(
-            text = topLabel,
-            color = if (isSelected) NeonLime else TextBright,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier.align(Alignment.TopStart)
-        )
-        Text(
-            text = mainValue,
-            color = if (isDimmed) TextDim else TextBright,
-            fontSize = 20.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            modifier = Modifier.align(Alignment.Center)
-        )
+        if (rotateText) {
+            Column(
+                modifier = Modifier.align(Alignment.Center).graphicsLayer { rotationZ = 90f },
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = topLabel,
+                    color = if (isSelected) NeonLime else TextBright,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+                Text(
+                    text = mainValue,
+                    color = if (isDimmed) TextDim else TextBright,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        } else {
+            Text(
+                text = topLabel,
+                color = if (isSelected) NeonLime else TextBright,
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.align(Alignment.TopStart)
+            )
+            Text(
+                text = mainValue,
+                color = if (isDimmed) TextDim else TextBright,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
     }
 }
 
