@@ -5,7 +5,6 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
-import android.content.res.Configuration
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
@@ -80,7 +79,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -564,7 +562,6 @@ fun VwfndrVueCameraApp() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val haptics = LocalHapticFeedback.current
-    val isLandscapeShooting = orientationLock == "LANDSCAPE"
 
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
@@ -584,6 +581,7 @@ fun VwfndrVueCameraApp() {
     var showSettingsPage by remember { mutableStateOf(false) }
     var isPhotoMode by remember { mutableStateOf(false) }
     var orientationLock by remember { mutableStateOf("AUTO") }
+    val isLandscapeShooting = orientationLock == "LANDSCAPE"
 
     var is1080p by remember { mutableStateOf(true) }
     val fpsOptions = listOf(5, 8, 12, 18, 24, 30, 48, 60, 120)
