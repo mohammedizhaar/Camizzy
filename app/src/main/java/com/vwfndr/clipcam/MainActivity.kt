@@ -383,10 +383,11 @@ private data class LensMetadata(
 private fun readLensMetadata(
     manager: CameraManager,
     cameraId: String,
-    physicalCameraId: String? = null
+    physicalCameraId: String? = null,
+    characteristicsOverride: CameraCharacteristics? = null
 ): LensMetadata? {
     return try {
-        val chars = manager.getCameraCharacteristics(cameraId)
+        val chars = characteristicsOverride ?: manager.getCameraCharacteristics(cameraId)
         val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: return null
         val opticalFocal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             ?.filter { it > 0f }
@@ -463,7 +464,20 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
                 // IDs also listed as standalone cameras are already represented above.
                 if (physicalId in standaloneIds) continue
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) continue
-                val physical = readLensMetadata(manager, physicalId, physicalId) ?: continue
+                // A physical camera ID is not necessarily present in cameraIdList.
+                // Read its characteristics from the logical parent instead of asking
+                // CameraManager for an independently openable ID.
+                val physicalChars = try {
+                    logicalChars.getPhysicalCameraCharacteristics(physicalId)
+                } catch (_: Exception) {
+                    null
+                } ?: continue
+                val physical = readLensMetadata(
+                    manager,
+                    logicalId,
+                    physicalId,
+                    physicalChars
+                ) ?: continue
                 if (physical.facing != CameraCharacteristics.LENS_FACING_BACK) continue
                 val parent = readLensMetadata(manager, logicalId) ?: continue
                 // The logical camera is the CameraX-bindable ID. Optical switching is
@@ -494,9 +508,12 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
         val relativeZoom = if (metadata.physicalCameraId != null && primaryEq > 0f) {
             metadata.equivalentFocalLengthMm / primaryEq
         } else 1f
+        // Macro modules are often reported with a much shorter focal length
+        // than the main camera. Do not reject them using a main-camera FOV ratio.
+        // The close-focus capability plus low-resolution sensor distinguishes
+        // the dedicated 2MP macro module on devices such as the Camon 20 Pro 5G.
         val isMacro = metadata.minFocusDiopters >= 10f &&
-            metadata.megapixels in 0.5f..8f &&
-            (primaryEq <= 0f || metadata.equivalentFocalLengthMm >= primaryEq * 0.72f)
+            metadata.megapixels in 0.5f..8f
         val isUltraWide = !isMacro && primaryEq > 0f && metadata.equivalentFocalLengthMm < primaryEq * 0.78f
         val isTele = !isMacro && primaryEq > 0f && metadata.equivalentFocalLengthMm > primaryEq * 1.25f
         val tag = when {
