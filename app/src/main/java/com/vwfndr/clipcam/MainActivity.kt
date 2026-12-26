@@ -142,13 +142,22 @@ enum class FilmFilter(
         1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
     )),
     NIHON("NIHON", "nihon.cube", Color.Transparent, floatArrayOf(
-        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
+        0.865f, 0.045f, 0.020f, 0.006f,
+        0.018f, 0.925f, 0.060f, 0.012f,
+        0.028f, 0.095f, 1.105f, 0.045f,
+        0f, 0f, 0f, 1f
     )),
     VIVID_FILM("VIVID", "vivid.cube", Color.Transparent, floatArrayOf(
-        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
+        1.12f, 0.025f, -0.015f, 0f,
+        0.015f, 1.08f, 0.005f, 0f,
+        -0.025f, 0.015f, 1.04f, 0f,
+        0.012f, 0.008f, -0.008f, 1f
     )),
     FILM("FILM", "film.cube", Color.Transparent, floatArrayOf(
-        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
+        1.02f, 0.01f, 0f, 0f,
+        0.005f, 1.0f, 0.005f, 0f,
+        0f, 0.01f, 0.98f, 0f,
+        0f, 0f, 0f, 1f
     ))
 }
 data class DetectedLens(
@@ -1775,6 +1784,7 @@ fun VueVlogEditorScreen(
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
+    val context = LocalContext.current
     var selectedIdx by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
@@ -1788,7 +1798,7 @@ fun VueVlogEditorScreen(
     val editorLutRenderEffect = remember(activeClip?.filter) {
         val filter = activeClip?.filter
         if (Build.VERSION.SDK_INT >= 33 && filter != null && filter != FilmFilter.NATURAL) {
-            runCatching { createLutRenderEffect(LocalContext.current, filter) }.getOrNull()
+            runCatching { createLutRenderEffect(context, filter) }.getOrNull()
         } else null
     }
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
