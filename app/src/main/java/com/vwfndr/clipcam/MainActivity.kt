@@ -854,17 +854,13 @@ fun VwfndrVueCameraApp() {
             CameraSelector.DEFAULT_BACK_CAMERA
         }
 
-        try {
-            val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc, stillCapture)
-            camera = cam
-            val minZoom = cam.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
-            val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
-            val requestedZoom = if (currentLens.physicalCameraId != null) 1f else currentLens.zoomRatio
-            cam.cameraControl.setZoomRatio(requestedZoom.coerceIn(minZoom, maxZoom))
-            if (resumeAfterLensSwitch) startClipRecording(vc)
-        } catch (e: Exception) {
-            camera = null
-            if (resumeAfterLensSwitch) resumeAfterLensSwitch = false
+        val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc, stillCapture)
+        camera = cam
+        val minZoom = cam.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
+        val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
+        val requestedZoom = if (currentLens.physicalCameraId != null) 1f else currentLens.zoomRatio
+        cam.cameraControl.setZoomRatio(requestedZoom.coerceIn(minZoom, maxZoom))
+        if (resumeAfterLensSwitch) startClipRecording(vc)
         } catch (e: Exception) {
             camera = null
             videoCapture = null
