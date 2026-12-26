@@ -1027,13 +1027,15 @@ fun VwfndrVueCameraApp() {
                             } while (event.changes.any { it.pressed })
                         }
                     }
-                    .pointerInput(isRecording) {
+                    .pointerInput(isRecording, isSettingsExpanded, showSettingsPage) {
                         var dy = 0f
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                if (dy < -50f && !isRecording) {
-                                    isSettingsExpanded = true
-                                } else if (dy > 50f) {
+                                if (!isRecording && dy < -50.dp.toPx()) {
+                                    if (!isSettingsExpanded) isSettingsExpanded = true
+                                    else showSettingsPage = true
+                                } else if (dy > 50.dp.toPx()) {
+                                    showSettingsPage = false
                                     isSettingsExpanded = false
                                 }
                                 dy = 0f
