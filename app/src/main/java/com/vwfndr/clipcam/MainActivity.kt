@@ -627,8 +627,9 @@ fun VwfndrVueCameraApp() {
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            // Preserve source aspect ratio; fit rather than stretch or crop.
-            scaleType = PreviewView.ScaleType.FIT_CENTER
+            // Fill the 3:4 / 9:16 preview viewport edge-to-edge.
+            // FIT_CENTER letterboxed the camera stream with black bands.
+            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
 
@@ -1081,7 +1082,7 @@ fun VwfndrVueCameraApp() {
 
             // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
-                modifier = Modifier.height(if (!isPhotoMode && !isLandscapeShooting) 42.dp else 52.dp),
+                modifier = Modifier.height(if (!isPhotoMode && !isLandscapeShooting) 38.dp else 46.dp),
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
@@ -1139,7 +1140,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (!isPhotoMode && !isLandscapeShooting) 38.dp else 64.dp),
+                        .height(if (!isPhotoMode && !isLandscapeShooting) 34.dp else 56.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1203,7 +1204,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (!isPhotoMode && !isLandscapeShooting) 40.dp else 64.dp),
+                        .height(if (!isPhotoMode && !isLandscapeShooting) 36.dp else 56.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1805,7 +1806,6 @@ fun VueVlogEditorScreen(
                         requireUnconsumed = false,
                         pass = PointerEventPass.Initial
                     )
-                    val edgeStart = down.position.x <= 40.dp.toPx()
                     var totalX = 0f
                     var totalY = 0f
                     var returnedToCamera = false
@@ -1814,7 +1814,7 @@ fun VueVlogEditorScreen(
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         totalX += change.position.x - change.previousPosition.x
                         totalY += change.position.y - change.previousPosition.y
-                        if (!returnedToCamera && edgeStart && !isExporting &&
+                        if (!returnedToCamera && !isExporting &&
                             totalX > 72.dp.toPx() &&
                             kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.25f
                         ) {
