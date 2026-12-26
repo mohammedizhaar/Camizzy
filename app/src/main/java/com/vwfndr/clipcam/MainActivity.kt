@@ -17,6 +17,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
@@ -56,6 +57,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -321,6 +323,8 @@ fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Camera viewfinder is edge-to-edge: remove the Android status bar entirely.
+        window.setFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN, WindowManager.LayoutParams.FLAG_FULLSCREEN)
         setContent {
             PermissionGate()
         }
@@ -946,7 +950,6 @@ fun VwfndrVueCameraApp() {
         modifier = Modifier
             .fillMaxSize()
             .background(BgBlack)
-            .systemBarsPadding()
     ) {
         Layout(
             modifier = Modifier.fillMaxSize(),
@@ -1103,7 +1106,7 @@ fun VwfndrVueCameraApp() {
 
             // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
-                modifier = Modifier.height(if (!isPhotoMode && !isLandscapeShooting) 38.dp else 46.dp),
+                modifier = Modifier.height(if (isLandscapeShooting) 30.dp else 32.dp),
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
@@ -1161,7 +1164,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isLandscapeShooting) 44.dp else if (!isPhotoMode) 34.dp else 56.dp),
+                        .height(if (isLandscapeShooting) 44.dp else 44.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1225,7 +1228,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isLandscapeShooting) 44.dp else if (!isPhotoMode) 36.dp else 56.dp),
+                        .height(if (isLandscapeShooting) 44.dp else 46.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1332,7 +1335,7 @@ fun VwfndrVueCameraApp() {
 
             // ROW 3 (SLIDE-UP SETTINGS DOCK): RESOLUTION | FRAME RATE | CLIP LENGTH
             AnimatedVisibility(
-                visible = isSettingsExpanded && !isRecording,
+                visible = isPhotoMode && !isRecording,
                 enter = expandVertically(expandFrom = Alignment.Bottom),
                 exit = shrinkVertically(shrinkTowards = Alignment.Bottom)
             ) {
@@ -1411,13 +1414,29 @@ fun VwfndrVueCameraApp() {
                         }
                     }
                 } else {
-                    val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        var y = 0
-                        placeables.forEach { item ->
-                            item.placeRelative(0, y)
-                            y += item.height
-                        }
+                    // Keep the controls anchored to the bottom and let the viewfinder
+                    // consume only the remaining height. This prevents the preview's
+                    // aspect-ratio measurement from pushing controls off-screen.
+                    val width = constraints.maxWidth
+                    val maxHeight = constraints.maxHeight
+                    val rulerHeight = (if (isLandscapeShooting) 30.dp else 32.dp).roundToPx()
+                    val ruler = measurables[1].measure(
+                        androidx.compose.ui.unit.Constraints.fixed(width, rulerHeight)
+                    )
+                    val grid = measurables[2].measure(
+                        androidx.compose.ui.unit.Constraints(
+                            minWidth = width, maxWidth = width,
+                            minHeight = 0, maxHeight = maxHeight
+                        )
+                    )
+                    val previewHeight = (maxHeight - ruler.height - grid.height).coerceAtLeast(0)
+                    val preview = measurables[0].measure(
+                        androidx.compose.ui.unit.Constraints.fixed(width, previewHeight)
+                    )
+                    layout(width, maxHeight) {
+                        preview.placeRelative(0, 0)
+                        ruler.placeRelative(0, preview.height)
+                        grid.placeRelative(0, preview.height + ruler.height)
                     }
                 }
             }
@@ -1521,10 +1540,10 @@ fun VwfndrGridCell(
         modifier = modifier
             .fillMaxHeight()
             .background(if (isSelected) CellSelected else CellSurface)
-            .pointerInput(onDoubleClick) {
-                detectTapGestures(onDoubleTap = { onDoubleClick?.invoke() })
-            }
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = { onDoubleClick?.invoke() }
+            )
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         if (rotateText) {
@@ -1667,7 +1686,7 @@ fun DirectRulerSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(32.dp)
             .background(Color(0xFF070708))
             .border(0.5.dp, GridLine)
             .pointerInput(Unit) {
@@ -1712,7 +1731,7 @@ fun DirectRulerSlider(
             val trackEnd = size.width - padPx
             val trackW = (trackEnd - trackStart).coerceAtLeast(1f)
             val thumbX = trackStart + value.coerceIn(0f, 1f) * trackW
-            val centerY = size.height * 0.62f
+            val centerY = size.height * 0.50f
 
             val totalTicks = 24
             for (i in 0..totalTicks) {
@@ -1741,7 +1760,7 @@ fun DirectRulerSlider(
             )
 
             val thumbW = 14.dp.toPx()
-            val thumbH = 26.dp.toPx()
+            val thumbH = 20.dp.toPx()
             drawRoundRect(
                 color = NeonLime,
                 topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
