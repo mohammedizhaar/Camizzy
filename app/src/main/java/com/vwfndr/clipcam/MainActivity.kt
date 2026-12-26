@@ -2098,6 +2098,7 @@ fun VueVlogEditorScreen(
                     }
                 }
             }
+            if (!showTrimControls) {
             // Compact tool row above the clip strip. Only TRIM is active for now.
             Row(
                 modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 10.dp, vertical = 7.dp),
@@ -2225,6 +2226,7 @@ fun VueVlogEditorScreen(
                         }
                     }
                 }
+            }
             }
         }
     }
