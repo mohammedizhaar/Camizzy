@@ -139,9 +139,12 @@ object LutProcessor {
             uniform shader content;
             uniform shader lut;
             uniform float lutSize;
+            uniform float3 domainMin;
+            uniform float3 domainMax;
             half4 main(float2 coord) {
                 half4 src = content.eval(coord);
-                float3 rgb = clamp(float3(src.r, src.g, src.b), 0.0, 1.0);
+                float3 rgb = clamp((float3(src.r, src.g, src.b) - domainMin) /
+                    max(domainMax - domainMin, float3(0.000001)), 0.0, 1.0);
                 float blue = rgb.b * (lutSize - 1.0);
                 float z0 = floor(blue);
                 float z1 = min(z0 + 1.0, lutSize - 1.0);
@@ -157,6 +160,8 @@ object LutProcessor {
         val atlas = lut.atlasBitmap()
         shader.setInputShader("lut", BitmapShader(atlas, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
         shader.setFloatUniform("lutSize", lut.size.toFloat())
+        shader.setFloatUniform("domainMin", lut.domainMin)
+        shader.setFloatUniform("domainMax", lut.domainMax)
         return RenderEffect.createRuntimeShaderEffect(shader, "content")
     }
 }
