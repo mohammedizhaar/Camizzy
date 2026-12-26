@@ -23,11 +23,12 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
-import androidx.camera.camera2.interop.Camera2CameraFilter
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
+import androidx.camera.core.CameraFilter
+import androidx.camera.core.CameraInfo
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -80,9 +81,9 @@ import androidx.core.content.ContextCompat
 import androidx.media3.common.Effect
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.effect.ColorMatrixEffect
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbMatrix
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -108,43 +109,43 @@ enum class AspectPreset(val label: String, val ratio: Float, val exportWidth: In
 enum class FilmLook(
     val label: String,
     val previewTint: Color,
-    val matrix: FloatArray
+    val rgbMatrix4x4: FloatArray
 ) {
     CLEAN("CLEAN", Color.Transparent, floatArrayOf(
-        1f, 0f, 0f, 0f, 0f,
-        0f, 1f, 0f, 0f, 0f,
-        0f, 0f, 1f, 0f, 0f,
-        0f, 0f, 0f, 1f, 0f
+        1f, 0f, 0f, 0f,
+        0f, 1f, 0f, 0f,
+        0f, 0f, 1f, 0f,
+        0f, 0f, 0f, 1f
     )),
     MONO("MONO", Color(0x44888888), floatArrayOf(
-        0.33f, 0.59f, 0.11f, 0f, 0f,
-        0.33f, 0.59f, 0.11f, 0f, 0f,
-        0.33f, 0.59f, 0.11f, 0f, 0f,
-        0f, 0f, 0f, 1f, 0f
+        0.33f, 0.33f, 0.33f, 0f,
+        0.59f, 0.59f, 0.59f, 0f,
+        0.11f, 0.11f, 0.11f, 0f,
+        0f,    0f,    0f,    1f
     )),
     KODAK("KODAK", Color(0x28FFB347), floatArrayOf(
-        1.14f, 0.04f, -0.04f, 0f, 8f,
-        0.02f, 1.05f, 0.00f, 0f, 4f,
-        -0.05f, 0.02f, 0.88f, 0f, -4f,
-        0f, 0f, 0f, 1f, 0f
+        1.14f, 0.02f, -0.05f, 0f,
+        0.04f, 1.05f,  0.02f, 0f,
+       -0.04f, 0.00f,  0.88f, 0f,
+        0.03f, 0.015f,-0.015f, 1f
     )),
     SUPER16("S16", Color(0x24D8A25E), floatArrayOf(
-        1.08f, 0.08f, 0.02f, 0f, 6f,
-        0.04f, 1.02f, 0.04f, 0f, 4f,
-        0.02f, 0.08f, 0.94f, 0f, 10f,
-        0f, 0f, 0f, 1f, 0f
+        1.08f, 0.04f, 0.02f, 0f,
+        0.08f, 1.02f, 0.08f, 0f,
+        0.02f, 0.04f, 0.94f, 0f,
+        0.02f, 0.015f,0.04f, 1f
     )),
     NOIR("NOIR", Color(0x55222226), floatArrayOf(
-        0.45f, 0.75f, 0.15f, 0f, -25f,
-        0.45f, 0.75f, 0.15f, 0f, -25f,
-        0.45f, 0.75f, 0.15f, 0f, -25f,
-        0f, 0f, 0f, 1f, 0f
+        0.45f, 0.45f, 0.45f, 0f,
+        0.75f, 0.75f, 0.75f, 0f,
+        0.15f, 0.15f, 0.15f, 0f,
+       -0.08f,-0.08f,-0.08f, 1f
     )),
     TEAL("TEAL", Color(0x2826A69A), floatArrayOf(
-        0.92f, 0.00f, 0.08f, 0f, -4f,
-        0.02f, 1.04f, 0.06f, 0f, 2f,
-        0.08f, 0.12f, 1.16f, 0f, 10f,
-        0f, 0f, 0f, 1f, 0f
+        0.92f, 0.02f, 0.08f, 0f,
+        0.00f, 1.04f, 0.12f, 0f,
+        0.08f, 0.06f, 1.16f, 0f,
+       -0.015f,0.01f, 0.04f, 1f
     ))
 }
 
@@ -455,9 +456,9 @@ fun VwfndrClipCameraScreen() {
 
         val selector = if (currentLens.useDirectIdFilter) {
             CameraSelector.Builder()
-                .addCameraFilter(Camera2CameraFilter.create { cameraInfos ->
-                    val exact = cameraInfos.filter {
-                        Camera2CameraInfo.from(it).cameraId == currentLens.cameraId
+                .addCameraFilter(CameraFilter { cameraInfos: List<CameraInfo> ->
+                    val exact = cameraInfos.filter { info ->
+                        Camera2CameraInfo.from(info).cameraId == currentLens.cameraId
                     }
                     exact.ifEmpty { cameraInfos }
                 })
@@ -1320,7 +1321,8 @@ fun exportStitchedClips(
     val editedItems = clips.map { clip ->
         val effects = mutableListOf<Effect>()
         if (clip.look != FilmLook.CLEAN) {
-            effects.add(ColorMatrixEffect(clip.look.matrix))
+            val m = clip.look.rgbMatrix4x4
+            effects.add(RgbMatrix { _, _ -> m })
         }
         if (clip.targetFps < 24) {
             effects.add(FrameDropEffect.createDefaultFrameDropEffect(clip.targetFps.toFloat()))
