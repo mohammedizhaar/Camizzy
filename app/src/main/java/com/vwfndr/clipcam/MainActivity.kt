@@ -1777,6 +1777,7 @@ fun VueVlogEditorScreen(
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
     var playbackPositionMs by remember { mutableLongStateOf(0L) }
     var isSeeking by remember { mutableStateOf(false) }
+    var showTrimControls by remember { mutableStateOf(false) }
     val editorBlendFrames = remember { mutableStateListOf<Bitmap>() }
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
@@ -2038,80 +2039,49 @@ fun VueVlogEditorScreen(
                     Text(String.format(Locale.US, "%.2fs", trimEnd / 1000f), color = TextDim, fontSize = 10.sp)
                 }
             }
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BgBlack)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Compact tool row above the clip strip. Only TRIM is active for now.
+            Row(
+                modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                itemsIndexed(FilmFilter.entries) { _, filter ->
-                    val isSelected = activeClip.filter == filter
+                listOf("CLIPS", "TRIM", "FILTER", "MUSIC", "SPEED").forEach { tool ->
+                    val selectedTool = tool == "TRIM" && showTrimControls
                     Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (isSelected) NeonLime else CellSurface)
-                            .clickable(enabled = !isExporting) {
-                                onChangeClipFilter(safeIdx, filter)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                        modifier = Modifier.clip(CircleShape)
+                            .background(if (selectedTool) NeonLime else CellSurface)
+                            .then(if (tool == "TRIM") Modifier.clickable(enabled = !isExporting) { showTrimControls = !showTrimControls } else Modifier)
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Text(
-                            text = filter.label,
-                            color = if (isSelected) Color.Black else TextBright,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
+                        Text(tool, color = if (selectedTool) Color.Black else if (tool == "TRIM") TextBright else TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
+                Spacer(modifier = Modifier.weight(1f))
+                Text("DELETE", color = RecRed, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                    modifier = Modifier.clickable(enabled = activeClip != null && !isExporting) {
+                        onDeleteClip(safeIdx); selectedIdx = (safeIdx - 1).coerceAtLeast(0); showTrimControls = false
+                    }.padding(horizontal = 5.dp, vertical = 8.dp))
             }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CellSurface)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                SettingsChoiceRow("SLOW SHUTTER BLEND", if (activeClip.slowShutter) "ON" else "OFF", "EDITOR PLAYBACK PREVIEW") {
-                    onChangeClipSlowShutter(safeIdx, !activeClip.slowShutter, activeClip.slowShutterStrength)
+            if (showTrimControls && activeClip != null) {
+                Column(modifier = Modifier.fillMaxWidth().background(CellSurface).padding(horizontal = 14.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("IN  ${String.format(Locale.US, "%.2fs", trimStart / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text("OUT  ${String.format(Locale.US, "%.2fs", trimEnd / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Slider(value = trimStart.toFloat(), onValueChange = { value ->
+                        val nextStart = value.toLong().coerceIn(0L, (trimEnd - 100L).coerceAtLeast(0L)); onChangeClipTrim(safeIdx, nextStart, trimEnd)
+                    }, valueRange = 0f..clipDurationMs.toFloat(), enabled = !isExporting)
+                    Slider(value = trimEnd.toFloat(), onValueChange = { value ->
+                        val nextEnd = value.toLong().coerceIn(trimStart + 100L, clipDurationMs); onChangeClipTrim(safeIdx, trimStart, nextEnd)
+                    }, valueRange = 0f..clipDurationMs.toFloat(), enabled = !isExporting)
                 }
-                Text("BLEND STRENGTH  ${(activeClip.slowShutterStrength * 100).roundToInt()}%", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Slider(
-                    value = activeClip.slowShutterStrength,
-                    onValueChange = { onChangeClipSlowShutter(safeIdx, activeClip.slowShutter, it) },
-                    valueRange = 0f..1f,
-                    enabled = activeClip.slowShutter && !isExporting
-                )
-                Box(Modifier.fillMaxWidth().height(1.dp).background(GridLine))
-                Text("TRIM START  ${String.format(Locale.US, "%.2fs", trimStart / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Slider(
-                    value = trimStart.toFloat(),
-                    onValueChange = { value ->
-                        val nextStart = value.toLong().coerceIn(0L, (trimEnd - 100L).coerceAtLeast(0L))
-                        onChangeClipTrim(safeIdx, nextStart, trimEnd)
-                    },
-                    valueRange = 0f..clipDurationMs.toFloat(),
-                    enabled = !isExporting
-                )
-                Text("TRIM END  ${String.format(Locale.US, "%.2fs", trimEnd / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Slider(
-                    value = trimEnd.toFloat(),
-                    onValueChange = { value ->
-                        val nextEnd = value.toLong().coerceIn(trimStart + 100L, clipDurationMs)
-                        onChangeClipTrim(safeIdx, trimStart, nextEnd)
-                    },
-                    valueRange = 0f..clipDurationMs.toFloat(),
-                    enabled = !isExporting
-                )
             }
-
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(CellSurface)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2119,7 +2089,7 @@ fun VueVlogEditorScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "DRAG THUMBNAILS TO REORDER",
+                        text = "CLIPS  •  DRAG TO REORDER",
                         color = TextDim,
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
@@ -2146,8 +2116,8 @@ fun VueVlogEditorScreen(
                         val isBeingDragged = draggedIndex == idx
                         Box(
                             modifier = Modifier
-                                .width(72.dp)
-                                .height(90.dp)
+                                .width(82.dp)
+                                .height(58.dp)
                                 .offset(x = if (isBeingDragged) with(density) { dragOffsetX.toDp() } else 0.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .border(
