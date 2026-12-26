@@ -157,13 +157,18 @@ enum class FilmFilter(
 }
 
 data class DetectedLens(
+    // CameraX binds to a camera ID exposed by CameraManager. For a physical
+    // lens inside a logical multi-camera, this is the parent logical camera ID.
     val cameraId: String,
     val mmLabel: String,
     val subLabel: String,
     val isFront: Boolean,
     val isMacro: Boolean,
     val zoomRatio: Float = 1f,
-    val useDirectIdFilter: Boolean = true
+    val useDirectIdFilter: Boolean = true,
+    val opticalFocalLengthMm: Float = 0f,
+    val equivalentFocalLengthMm: Float = 0f,
+    val physicalCameraId: String? = null
 )
 
 data class RecordedClip(
@@ -335,77 +340,200 @@ fun PermissionGate() {
     }
 }
 
+private data class LensMetadata(
+    val cameraId: String,
+    val physicalCameraId: String?,
+    val facing: Int,
+    val opticalFocalLengthMm: Float,
+    val equivalentFocalLengthMm: Float,
+    val minFocusDiopters: Float,
+    val megapixels: Float,
+    val maxDigitalZoom: Float
+)
+
+private fun readLensMetadata(
+    manager: CameraManager,
+    cameraId: String,
+    physicalCameraId: String? = null
+): LensMetadata? {
+    return try {
+        val chars = manager.getCameraCharacteristics(cameraId)
+        val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: return null
+        val opticalFocal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
+            ?.filter { it > 0f }
+            ?.minOrNull() ?: return null
+        val sensorSize = chars.get(CameraCharacteristics.SENSOR_INFO_PHYSICAL_SIZE)
+        val equivalentFocal = if (sensorSize != null && sensorSize.width > 0f && sensorSize.height > 0f) {
+            // 35mm full-frame diagonal is approximately 43.27mm.
+            // Using the reported physical sensor dimensions avoids the old fixed 5.8x guess.
+            val sensorDiagonal = kotlin.math.hypot(sensorSize.width.toDouble(), sensorSize.height.toDouble()).toFloat()
+            opticalFocal * (43.27f / sensorDiagonal)
+        } else {
+            // If the OEM omits sensor dimensions, show the actual optical focal length;
+            // do not fabricate a 35mm-equivalent value.
+            opticalFocal
+        }
+        val minFocus = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
+        val pixelArray = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
+        val megapixels = if (pixelArray != null) {
+            pixelArray.width.toFloat() * pixelArray.height.toFloat() / 1_000_000f
+        } else 0f
+        val maxZoom = chars.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f
+        LensMetadata(
+            cameraId = cameraId,
+            physicalCameraId = physicalCameraId,
+            facing = facing,
+            opticalFocalLengthMm = opticalFocal,
+            equivalentFocalLengthMm = equivalentFocal,
+            minFocusDiopters = minFocus,
+            megapixels = megapixels,
+            maxDigitalZoom = maxZoom
+        )
+    } catch (_: Exception) {
+        null
+    }
+}
+
+private fun focalLabel(mm: Float): String = "${mm.roundToInt()}MM"
+
 fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
     val manager = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-    val detected = mutableListOf<DetectedLens>()
-    val ids = try {
-        manager.cameraIdList
+    val cameraIds = try {
+        manager.cameraIdList.toList()
     } catch (_: Exception) {
-        emptyArray()
+        emptyList()
+    }
+    if (cameraIds.isEmpty()) {
+        return listOf(
+            DetectedLens("", "AUTO", "BACK", false, false, useDirectIdFilter = false)
+        )
     }
 
-    val candidateIds = (ids.toList() + (0..7).map { it.toString() }).distinct()
+    val detected = mutableListOf<DetectedLens>()
+    val backMetadata = mutableListOf<LensMetadata>()
+    val frontMetadata = mutableListOf<LensMetadata>()
+    val standaloneIds = cameraIds.toSet()
 
-    for (id in candidateIds) {
-        try {
-            val chars = manager.getCameraCharacteristics(id)
-            val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: continue
-            val focalLengths = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
-            val focal = focalLengths?.firstOrNull() ?: 4.2f
-            val minFocusDist = chars.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE) ?: 0f
-            val pixelSize = chars.get(CameraCharacteristics.SENSOR_INFO_PIXEL_ARRAY_SIZE)
-            val megaPixels = if (pixelSize != null) (pixelSize.width * pixelSize.height) / 1_000_000f else 0f
+    // First collect cameras that Android exposes as independently openable IDs.
+    for (id in cameraIds) {
+        val metadata = readLensMetadata(manager, id) ?: continue
+        if (metadata.facing == CameraCharacteristics.LENS_FACING_FRONT) frontMetadata.add(metadata)
+        else backMetadata.add(metadata)
+    }
 
-            val isFront = facing == CameraCharacteristics.LENS_FACING_FRONT
-            val isMacro = !isFront && id != "0" && (minFocusDist >= 14f || (megaPixels in 1.5f..5.5f && focal in 1.8f..3.6f))
-
-            val eqMm = "${(focal * 5.8f).roundToInt()}MM"
-            val tag = when {
-                isFront -> "FRONT"
-                isMacro -> "MACRO"
-                id == "0" -> "MAIN"
-                focal < 2.6f -> "UW"
-                focal > 6.0f -> "TELE"
-                else -> "ID$id"
+    // Also inspect physical sensors hidden behind logical multi-camera IDs.
+    // On Android 10+ these physical IDs can be queried but cannot be opened directly;
+    // CameraX must bind their logical parent and request the corresponding zoom ratio.
+    val logicalParentsWithReadablePhysicalLenses = mutableSetOf<String>()
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        for (logicalId in cameraIds) {
+            val logicalChars = try { manager.getCameraCharacteristics(logicalId) } catch (_: Exception) { continue }
+            if (logicalChars.get(CameraCharacteristics.LENS_FACING) != CameraCharacteristics.LENS_FACING_BACK) continue
+            val physicalIds = try { logicalChars.physicalCameraIds } catch (_: Exception) { emptySet<String>() }
+            for (physicalId in physicalIds) {
+                // IDs also listed as standalone cameras are already represented above.
+                if (physicalId in standaloneIds) continue
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) continue
+                val physical = readLensMetadata(manager, physicalId, physicalId) ?: continue
+                if (physical.facing != CameraCharacteristics.LENS_FACING_BACK) continue
+                val parent = readLensMetadata(manager, logicalId) ?: continue
+                // The logical camera is the CameraX-bindable ID. Optical switching is
+                // requested through its zoom ratio, based on the two sensors' real FOVs.
+                if (parent.equivalentFocalLengthMm > 0f) {
+                    backMetadata.add(physical.copy(cameraId = logicalId, physicalCameraId = physicalId))
+                    logicalParentsWithReadablePhysicalLenses.add(logicalId)
+                }
             }
-            val uniqueTag = if (detected.any { it.subLabel == tag }) "$tag-$id" else tag
-
-            detected.add(
-                DetectedLens(
-                    cameraId = id,
-                    mmLabel = if (isMacro) "MACRO" else eqMm,
-                    subLabel = uniqueTag,
-                    isFront = isFront,
-                    isMacro = isMacro,
-                    zoomRatio = 1f,
-                    useDirectIdFilter = true
-                )
-            )
-        } catch (_: Exception) {
         }
     }
 
-    val mainLens = detected.firstOrNull { !it.isFront && it.cameraId == "0" }
-    if (mainLens != null) {
+    // When a logical camera's physical children were readable, show those sensors
+    // instead of also showing the aggregate logical camera as a duplicate lens tile.
+    backMetadata.removeAll {
+        it.physicalCameraId == null && it.cameraId in logicalParentsWithReadablePhysicalLenses
+    }
+
+    val primaryBack = backMetadata
+        .filter { it.physicalCameraId == null || it.cameraId != it.physicalCameraId }
+        .maxByOrNull { it.megapixels }
+        ?: backMetadata.maxByOrNull { it.megapixels }
+    val primaryEq = primaryBack?.equivalentFocalLengthMm ?: 0f
+
+    // Create one tile per real rear camera. Physical children of logical cameras use
+    // their parent ID and an optical zoom ratio; standalone IDs bind directly.
+    for (metadata in backMetadata.distinctBy { it.cameraId to it.physicalCameraId }) {
+        val relativeZoom = if (metadata.physicalCameraId != null && primaryEq > 0f) {
+            metadata.equivalentFocalLengthMm / primaryEq
+        } else 1f
+        val isMacro = metadata.minFocusDiopters >= 10f &&
+            metadata.megapixels in 0.5f..8f &&
+            (primaryEq <= 0f || metadata.equivalentFocalLengthMm >= primaryEq * 0.72f)
+        val isUltraWide = !isMacro && primaryEq > 0f && metadata.equivalentFocalLengthMm < primaryEq * 0.78f
+        val isTele = !isMacro && primaryEq > 0f && metadata.equivalentFocalLengthMm > primaryEq * 1.25f
+        val tag = when {
+            isMacro -> "MACRO"
+            isUltraWide -> "ULTRA WIDE"
+            isTele -> "TELE"
+            metadata == primaryBack -> "MAIN"
+            else -> "WIDE"
+        }
+        val mm = focalLabel(metadata.equivalentFocalLengthMm)
+        val label = if (isMacro) "MACRO $mm" else mm
         detected.add(
             DetectedLens(
-                cameraId = mainLens.cameraId,
-                mmLabel = "50MM",
-                subLabel = "2X",
+                cameraId = metadata.cameraId,
+                mmLabel = label,
+                subLabel = tag,
                 isFront = false,
-                isMacro = false,
-                zoomRatio = 2.0f,
-                useDirectIdFilter = true
+                isMacro = isMacro,
+                zoomRatio = relativeZoom.coerceAtLeast(0.5f),
+                useDirectIdFilter = true,
+                opticalFocalLengthMm = metadata.opticalFocalLengthMm,
+                equivalentFocalLengthMm = metadata.equivalentFocalLengthMm,
+                physicalCameraId = metadata.physicalCameraId
             )
         )
     }
 
-    return detected.ifEmpty {
-        listOf(
-            DetectedLens("0", "25MM", "MAIN", isFront = false, isMacro = false, useDirectIdFilter = false),
-            DetectedLens("1", "26MM", "FRONT", isFront = true, isMacro = false, useDirectIdFilter = false)
+    for (metadata in frontMetadata) {
+        detected.add(
+            DetectedLens(
+                cameraId = metadata.cameraId,
+                mmLabel = focalLabel(metadata.equivalentFocalLengthMm),
+                subLabel = "FRONT",
+                isFront = true,
+                isMacro = false,
+                useDirectIdFilter = true,
+                opticalFocalLengthMm = metadata.opticalFocalLengthMm,
+                equivalentFocalLengthMm = metadata.equivalentFocalLengthMm
+            )
         )
     }
+
+    // Keep an explicit 2x digital crop option on the primary rear camera.
+    // Its displayed focal length is calculated from the primary lens metadata.
+    if (primaryBack != null) {
+        val twoXEquivalent = primaryBack.equivalentFocalLengthMm * 2f
+        detected.add(
+            DetectedLens(
+                cameraId = primaryBack.cameraId,
+                mmLabel = focalLabel(twoXEquivalent),
+                subLabel = "2X DIGITAL",
+                isFront = false,
+                isMacro = false,
+                zoomRatio = 2f,
+                useDirectIdFilter = true,
+                opticalFocalLengthMm = primaryBack.opticalFocalLengthMm,
+                equivalentFocalLengthMm = twoXEquivalent
+            )
+        )
+    }
+
+    return detected.distinctBy { Triple(it.cameraId, it.physicalCameraId, it.subLabel) }
+        .sortedWith(compareBy<DetectedLens>({ it.isFront }, { it.equivalentFocalLengthMm }, { it.subLabel }))
+        .ifEmpty {
+            listOf(DetectedLens("", "AUTO", "BACK", false, false, useDirectIdFilter = false))
+        }
 }
 
 @OptIn(ExperimentalCamera2Interop::class, UnstableApi::class)
@@ -555,13 +683,12 @@ fun VwfndrVueCameraApp() {
         val vc = VideoCapture.withOutput(recorder)
         videoCapture = vc
 
-        val selector = if (currentLens.useDirectIdFilter) {
+        val selector = if (currentLens.useDirectIdFilter && currentLens.cameraId.isNotBlank()) {
             CameraSelector.Builder()
                 .addCameraFilter(CameraFilter { cameraInfos: List<CameraInfo> ->
-                    val exact = cameraInfos.filter { info ->
+                    cameraInfos.filter { info ->
                         Camera2CameraInfo.from(info).cameraId == currentLens.cameraId
                     }
-                    exact.ifEmpty { cameraInfos }
                 })
                 .build()
         } else if (currentLens.isFront) {
@@ -577,18 +704,14 @@ fun VwfndrVueCameraApp() {
             val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
             cam.cameraControl.setZoomRatio(currentLens.zoomRatio.coerceIn(minZoom, maxZoom))
             if (resumeAfterLensSwitch) startClipRecording(vc)
-        } catch (_: Exception) {
-            try {
-                val fallback = if (currentLens.isFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                val cam = provider.bindToLifecycle(lifecycleOwner, fallback, preview, vc)
-                camera = cam
-                if (resumeAfterLensSwitch) {
-                    resumeAfterLensSwitch = false
-                    startClipRecording(vc)
-                }
-            } catch (e: Exception) {
-                Toast.makeText(context, "Camera error: ${e.message}", Toast.LENGTH_SHORT).show()
-            }
+        } catch (e: Exception) {
+            camera = null
+            if (resumeAfterLensSwitch) resumeAfterLensSwitch = false
+            Toast.makeText(
+                context,
+                "Selected lens is not available to CameraX on this device: ${e.message ?: "unsupported camera"}",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
