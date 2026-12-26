@@ -25,6 +25,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.OptIn
 import androidx.camera.camera2.interop.Camera2CameraControl
+import androidx.camera.camera2.interop.Camera2Interop
 import androidx.camera.camera2.interop.Camera2CameraInfo
 import androidx.camera.camera2.interop.CaptureRequestOptions
 import androidx.camera.camera2.interop.ExperimentalCamera2Interop
@@ -383,11 +384,10 @@ private data class LensMetadata(
 private fun readLensMetadata(
     manager: CameraManager,
     cameraId: String,
-    physicalCameraId: String? = null,
-    characteristicsOverride: CameraCharacteristics? = null
+    physicalCameraId: String? = null
 ): LensMetadata? {
     return try {
-        val chars = characteristicsOverride ?: manager.getCameraCharacteristics(cameraId)
+        val chars = manager.getCameraCharacteristics(cameraId)
         val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: return null
         val opticalFocal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             ?.filter { it > 0f }
@@ -464,20 +464,7 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
                 // IDs also listed as standalone cameras are already represented above.
                 if (physicalId in standaloneIds) continue
                 if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) continue
-                // A physical camera ID is not necessarily present in cameraIdList.
-                // Read its characteristics from the logical parent instead of asking
-                // CameraManager for an independently openable ID.
-                val physicalChars = try {
-                    logicalChars.getPhysicalCameraCharacteristics(physicalId)
-                } catch (_: Exception) {
-                    null
-                } ?: continue
-                val physical = readLensMetadata(
-                    manager,
-                    logicalId,
-                    physicalId,
-                    physicalChars
-                ) ?: continue
+                val physical = readLensMetadata(manager, physicalId, physicalId) ?: continue
                 if (physical.facing != CameraCharacteristics.LENS_FACING_BACK) continue
                 val parent = readLensMetadata(manager, logicalId) ?: continue
                 // The logical camera is the CameraX-bindable ID. Optical switching is
@@ -512,8 +499,13 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
         // than the main camera. Do not reject them using a main-camera FOV ratio.
         // The close-focus capability plus low-resolution sensor distinguishes
         // the dedicated 2MP macro module on devices such as the Camon 20 Pro 5G.
-        val isMacro = metadata.minFocusDiopters >= 10f &&
-            metadata.megapixels in 0.5f..8f
+        // Some dedicated macro modules (including fixed-focus 2MP modules)
+        // report a zero minimum-focus distance. Identify those by low sensor
+        // resolution and a normal/longer FOV; the ultra-wide remains separate.
+        val isMacro = metadata.megapixels in 0.5f..4.5f &&
+            (metadata.minFocusDiopters >= 10f ||
+                primaryEq <= 0f ||
+                metadata.equivalentFocalLengthMm >= primaryEq * 0.72f)
         val isUltraWide = !isMacro && primaryEq > 0f && metadata.equivalentFocalLengthMm < primaryEq * 0.78f
         val isTele = !isMacro && primaryEq > 0f && metadata.equivalentFocalLengthMm > primaryEq * 1.25f
         val tag = when {
@@ -748,9 +740,13 @@ fun VwfndrVueCameraApp() {
         provider.unbindAll()
 
         val previewRatio = if (isPhotoMode) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
-        val preview = Preview.Builder()
+        val previewBuilder = Preview.Builder()
             .setTargetAspectRatio(previewRatio)
-            .build().also {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && currentLens.physicalCameraId != null) {
+            Camera2Interop.Extender(previewBuilder)
+                .setPhysicalCameraId(currentLens.physicalCameraId)
+        }
+        val preview = previewBuilder.build().also {
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
 
@@ -764,14 +760,22 @@ fun VwfndrVueCameraApp() {
         // Give CameraX the requested capture rate as a use-case target.
         // Camera2Interop below still selects the nearest range actually exposed
         // by this lens; low-FPS modes are finalized by frame dropping on export.
-        val vc = VideoCapture.Builder(recorder)
+        val videoBuilder = VideoCapture.Builder(recorder)
             .setTargetFrameRate(Range(currentFps, currentFps))
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && currentLens.physicalCameraId != null) {
+            Camera2Interop.Extender(videoBuilder)
+                .setPhysicalCameraId(currentLens.physicalCameraId)
+        }
+        val vc = videoBuilder.build()
         videoCapture = vc
-        val stillCapture = ImageCapture.Builder()
+        val stillBuilder = ImageCapture.Builder()
             // Use the maximum still resolution exposed by the selected lens.
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
-            .build()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && currentLens.physicalCameraId != null) {
+            Camera2Interop.Extender(stillBuilder)
+                .setPhysicalCameraId(currentLens.physicalCameraId)
+        }
+        val stillCapture = stillBuilder.build()
         imageCapture = stillCapture
 
         val selector = if (currentLens.useDirectIdFilter && currentLens.cameraId.isNotBlank()) {
@@ -793,7 +797,8 @@ fun VwfndrVueCameraApp() {
             camera = cam
             val minZoom = cam.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
             val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
-            cam.cameraControl.setZoomRatio(currentLens.zoomRatio.coerceIn(minZoom, maxZoom))
+            val requestedZoom = if (currentLens.physicalCameraId != null) 1f else currentLens.zoomRatio
+            cam.cameraControl.setZoomRatio(requestedZoom.coerceIn(minZoom, maxZoom))
             if (resumeAfterLensSwitch) startClipRecording(vc)
         } catch (e: Exception) {
             camera = null
