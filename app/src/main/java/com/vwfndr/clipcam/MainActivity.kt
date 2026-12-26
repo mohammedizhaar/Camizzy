@@ -34,6 +34,7 @@ import androidx.camera.core.CameraInfo
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.AspectRatio
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.video.FileOutputOptions
@@ -138,12 +139,12 @@ enum class FilmFilter(
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
-    // Nihon-inspired restrained film grade: warm bias, softened blue channel,
-    // gently lifted shadows and slightly reduced overall colour intensity.
-    NIHON("NIHON", Color(0x0CD9B98C), floatArrayOf(
-        0.965f, 0.020f, 0.010f, 0.018f,
-        0.012f, 0.975f, 0.008f, 0.010f,
-        0.008f, 0.028f, 0.925f, 0.012f,
+    // Cool, faded Japanese cinema-inspired palette: cyan/blue shadows,
+    // restrained reds, softer greens and a subtle cool lift.
+    NIHON("NIHON", Color(0x101C3B58), floatArrayOf(
+        0.885f, 0.035f, 0.015f, 0.006f,
+        0.018f, 0.945f, 0.025f, 0.012f,
+        0.030f, 0.065f, 1.075f, 0.030f,
         0f, 0f, 0f, 1f
     )),
     VIVID_FILM("VIVID FILM", Color(0x120F0900), floatArrayOf(
@@ -179,7 +180,9 @@ data class RecordedClip(
     val durationSec: Float,
     val thumbnail: Bitmap?,
     val slowShutter: Boolean = false,
-    val slowShutterStrength: Float = 0.5f
+    val slowShutterStrength: Float = 0.5f,
+    val trimStartMs: Long = 0L,
+    val trimEndMs: Long = -1L
 )
 
 private val BgBlack = Color(0xFF000000)
@@ -231,6 +234,8 @@ fun saveDraftsManifest(context: Context, clips: List<RecordedClip>) {
                 put("durationSec", c.durationSec.toDouble())
                 put("slowShutter", c.slowShutter)
                 put("slowShutterStrength", c.slowShutterStrength.toDouble())
+                put("trimStartMs", c.trimStartMs)
+                put("trimEndMs", c.trimEndMs)
             }
             arr.put(obj)
         }
@@ -271,7 +276,9 @@ fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
                             durationSec = obj.optDouble("durationSec", meta.first.toDouble()).toFloat(),
                             thumbnail = meta.second,
                             slowShutter = obj.optBoolean("slowShutter", false),
-                            slowShutterStrength = obj.optDouble("slowShutterStrength", 0.5).toFloat().coerceIn(0f, 1f)
+                            slowShutterStrength = obj.optDouble("slowShutterStrength", 0.5).toFloat().coerceIn(0f, 1f),
+                            trimStartMs = obj.optLong("trimStartMs", 0L),
+                            trimEndMs = obj.optLong("trimEndMs", -1L)
                         )
                     )
                     seenNames.add(name)
@@ -620,7 +627,8 @@ fun VwfndrVueCameraApp() {
     val previewView = remember {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
-            scaleType = PreviewView.ScaleType.FILL_CENTER
+            // Preserve source aspect ratio; fit rather than stretch or crop.
+            scaleType = PreviewView.ScaleType.FIT_CENTER
         }
     }
 
@@ -744,11 +752,14 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    LaunchedEffect(lensIdx, is1080p, fpsIdx) {
+    LaunchedEffect(lensIdx, is1080p, fpsIdx, isPhotoMode) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
 
-        val preview = Preview.Builder().build().also {
+        val previewRatio = if (isPhotoMode) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
+        val preview = Preview.Builder()
+            .setTargetAspectRatio(previewRatio)
+            .build().also {
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
 
@@ -767,6 +778,7 @@ fun VwfndrVueCameraApp() {
             .build()
         videoCapture = vc
         val stillCapture = ImageCapture.Builder()
+            .setTargetAspectRatio(AspectRatio.RATIO_4_3)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build()
         imageCapture = stillCapture
@@ -907,7 +919,7 @@ fun VwfndrVueCameraApp() {
             .systemBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE RIGHT FOR GALLERY/EDITOR)
+            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE LEFT FOR GALLERY/EDITOR)
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -931,8 +943,8 @@ fun VwfndrVueCameraApp() {
                                 totalX += change.position.x - change.previousPosition.x
                                 totalY += change.position.y - change.previousPosition.y
                                 if (!openedGallery && !isRecording &&
-                                    totalX > 72.dp.toPx() &&
-                                    totalX > kotlin.math.abs(totalY) * 1.25f
+                                    totalX < -72.dp.toPx() &&
+                                    kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.25f
                                 ) {
                                     openedGallery = true
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -1102,6 +1114,7 @@ fun VwfndrVueCameraApp() {
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "SPEED",
+                        onDoubleClick = { speedNorm = null },
                         mainValue = speedButtonValue,
                         isSelected = activeDialTarget == DialTarget.SHUTTER,
                         isDimmed = speedNorm == null && activeDialTarget != DialTarget.SHUTTER,
@@ -1115,6 +1128,7 @@ fun VwfndrVueCameraApp() {
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "EV",
+                        onDoubleClick = { evNorm = 0.5f; speedNorm = null; isoNorm = null },
                         mainValue = evButtonValue,
                         isSelected = activeDialTarget == DialTarget.EV,
                         isDimmed = false,
@@ -1127,6 +1141,7 @@ fun VwfndrVueCameraApp() {
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "ISO",
+                        onDoubleClick = { isoNorm = null },
                         mainValue = isoButtonValue,
                         isSelected = activeDialTarget == DialTarget.ISO,
                         isDimmed = isoNorm == null && activeDialTarget != DialTarget.ISO,
@@ -1140,6 +1155,7 @@ fun VwfndrVueCameraApp() {
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "FOCUS",
+                        onDoubleClick = { focusNorm = null },
                         mainValue = focusButtonValue,
                         isSelected = activeDialTarget == DialTarget.FOCUS,
                         isDimmed = focusNorm == null && activeDialTarget != DialTarget.FOCUS,
@@ -1399,12 +1415,16 @@ fun VwfndrGridCell(
     isSelected: Boolean,
     isDimmed: Boolean,
     rotateText: Boolean = false,
+    onDoubleClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ) {
     Box(
         modifier = modifier
             .fillMaxHeight()
             .background(if (isSelected) CellSelected else CellSurface)
+            .pointerInput(onDoubleClick) {
+                detectTapGestures(onDoubleTap = { onDoubleClick?.invoke() })
+            }
             .clickable { onClick() }
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
