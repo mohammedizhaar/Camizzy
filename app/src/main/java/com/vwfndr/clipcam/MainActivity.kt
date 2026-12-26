@@ -737,12 +737,12 @@ fun VwfndrVueCameraApp() {
                                     val lut = LutProcessor.load(context, photoFilter)
                                     if (lut != null) {
                                         val processed = lut.apply(source)
-                                        context.contentResolver.openOutputStream(uri, "wt")?.use {
+                                        val wrote = context.contentResolver.openOutputStream(uri, "wt")?.use {
                                             processed.compress(Bitmap.CompressFormat.JPEG, 96, it)
-                                        } ?: false.also { processed.recycle() }
-                                        if (processed !== source) processed.recycle()
+                                        } ?: false
+                                        processed.recycle()
                                         if (source !== processed) source.recycle()
-                                        true
+                                        wrote
                                     } else {
                                         source.recycle()
                                         false
