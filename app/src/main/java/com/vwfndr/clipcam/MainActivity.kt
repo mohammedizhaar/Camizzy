@@ -389,6 +389,12 @@ private fun readLensMetadata(
     return try {
         val chars = manager.getCameraCharacteristics(cameraId)
         val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: return null
+        val capabilities = chars.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES) ?: intArrayOf()
+        // Ignore depth-only auxiliary sensors; they are not usable color cameras.
+        if (
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_DEPTH_OUTPUT in capabilities &&
+            CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_BACKWARD_COMPATIBLE !in capabilities
+        ) return null
         val opticalFocal = chars.get(CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)
             ?.filter { it > 0f }
             ?.minOrNull() ?: return null
