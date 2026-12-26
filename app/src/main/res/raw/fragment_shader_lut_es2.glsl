@@ -5,6 +5,18 @@ uniform sampler2D uTexSampler;
 uniform sampler2D uLutSampler;
 uniform float uLutSize;
 
+vec3 linearToSrgb(vec3 c) {
+    vec3 low = c * 12.92;
+    vec3 high = 1.055 * pow(max(c, vec3(0.0)), vec3(1.0 / 2.4)) - 0.055;
+    return mix(low, high, step(vec3(0.0031308), c));
+}
+
+vec3 srgbToLinear(vec3 c) {
+    vec3 low = c / 12.92;
+    vec3 high = pow(max((c + 0.055) / 1.055, vec3(0.0)), vec3(2.4));
+    return mix(low, high, step(vec3(0.04045), c));
+}
+
 vec3 sampleSlice(vec3 color, float blueSlice) {
     float x = (blueSlice * uLutSize + color.r * (uLutSize - 1.0) + 0.5) /
               (uLutSize * uLutSize);
@@ -14,11 +26,13 @@ vec3 sampleSlice(vec3 color, float blueSlice) {
 
 void main() {
     vec4 source = texture2D(uTexSampler, vTexSamplingCoord);
-    vec3 color = clamp(source.rgb, 0.0, 1.0);
+    // Media3 supplies linear BT.709 pixels; the .cube files use display-referred sRGB.
+    vec3 color = clamp(linearToSrgb(source.rgb), 0.0, 1.0);
     float blue = color.b * (uLutSize - 1.0);
     float lowSlice = floor(blue);
     float highSlice = min(lowSlice + 1.0, uLutSize - 1.0);
     vec3 lowColor = sampleSlice(color, lowSlice);
     vec3 highColor = sampleSlice(color, highSlice);
-    gl_FragColor = vec4(mix(lowColor, highColor, fract(blue)), source.a);
+    vec3 graded = mix(lowColor, highColor, fract(blue));
+    gl_FragColor = vec4(srgbToLinear(graded), source.a);
 }
