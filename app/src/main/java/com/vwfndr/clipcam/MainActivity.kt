@@ -40,28 +40,30 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.itemsIndexed
-import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -74,6 +76,7 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -98,63 +101,64 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class AspectPreset(val label: String, val ratio: Float, val exportWidth: Int, val exportHeight: Int) {
-    SQUARE("1:1", 1f, 1080, 1080),
-    CLASSIC("4:3", 4f / 3f, 1440, 1080),
-    CINEMA("16:9", 16f / 9f, 1920, 1080),
-    XPAN("2:1", 2f / 1f, 1920, 960),
-    VERTICAL("9:16", 9f / 16f, 1080, 1920)
+// VWFNDR + MBL Authentic Aspect Ratios (1:1, 7:6, 4:3, 3:2, 16:9, 2:1)
+enum class MblAspect(val label: String, val ratio: Float, val exportW: Int, val exportH: Int) {
+    ONE_ONE("1:1", 1f, 1080, 1080),
+    SEVEN_SIX("7:6", 7f / 6f, 1260, 1080),
+    FOUR_THREE("4:3", 4f / 3f, 1440, 1080),
+    THREE_TWO("3:2", 3f / 2f, 1620, 1080),
+    SIXTEEN_NINE("16:9", 16f / 9f, 1920, 1080),
+    TWO_ONE("2:1", 2f / 1f, 1920, 960)
 }
 
-enum class FilmLook(
-    val label: String,
-    val previewTint: Color,
-    val rgbMatrix4x4: FloatArray
-) {
-    CLEAN("CLEAN", Color.Transparent, floatArrayOf(
+// VWFNDR + MBL Priority Modes
+enum class ExposureMode(val code: String) {
+    AUTO("A"),
+    PROGRAM("P"),
+    SHUTTER("S"),
+    MANUAL("M")
+}
+
+// VWFNDR + MBL Grades + Extra Video Looks
+enum class MblGrade(val label: String, val previewOverlay: Color, val rgbMatrix4x4: FloatArray) {
+    NATURAL("Natural", Color.Transparent, floatArrayOf(
         1f, 0f, 0f, 0f,
         0f, 1f, 0f, 0f,
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
-    MONO("MONO", Color(0x44888888), floatArrayOf(
+    NIHON("Nihon", Color(0x227FB3D5), floatArrayOf(
+        0.94f, 0.02f, 0.06f, 0f,
+        0.02f, 1.03f, 0.08f, 0f,
+        0.05f, 0.08f, 1.12f, 0f,
+       -0.01f, 0.01f, 0.03f, 1f
+    )),
+    BW("B+W", Color(0x48777777), floatArrayOf(
         0.33f, 0.33f, 0.33f, 0f,
         0.59f, 0.59f, 0.59f, 0f,
         0.11f, 0.11f, 0.11f, 0f,
         0f,    0f,    0f,    1f
     )),
-    KODAK("KODAK", Color(0x28FFB347), floatArrayOf(
+    KODAK("Kodak", Color(0x26FFB347), floatArrayOf(
         1.14f, 0.02f, -0.05f, 0f,
         0.04f, 1.05f,  0.02f, 0f,
        -0.04f, 0.00f,  0.88f, 0f,
         0.03f, 0.015f,-0.015f, 1f
     )),
-    SUPER16("S16", Color(0x24D8A25E), floatArrayOf(
+    S16("S16", Color(0x22D8A25E), floatArrayOf(
         1.08f, 0.04f, 0.02f, 0f,
         0.08f, 1.02f, 0.08f, 0f,
         0.02f, 0.04f, 0.94f, 0f,
         0.02f, 0.015f,0.04f, 1f
-    )),
-    NOIR("NOIR", Color(0x55222226), floatArrayOf(
-        0.45f, 0.45f, 0.45f, 0f,
-        0.75f, 0.75f, 0.75f, 0f,
-        0.15f, 0.15f, 0.15f, 0f,
-       -0.08f,-0.08f,-0.08f, 1f
-    )),
-    TEAL("TEAL", Color(0x2826A69A), floatArrayOf(
-        0.92f, 0.02f, 0.08f, 0f,
-        0.00f, 1.04f, 0.12f, 0f,
-        0.08f, 0.06f, 1.16f, 0f,
-       -0.015f,0.01f, 0.04f, 1f
     ))
 }
 
 data class DetectedLens(
     val cameraId: String,
     val label: String,
+    val mmLabel: String,
     val isFront: Boolean,
     val isMacro: Boolean,
-    val focalLength: Float,
     val zoomRatio: Float = 1f,
     val useDirectIdFilter: Boolean = true
 )
@@ -162,19 +166,28 @@ data class DetectedLens(
 data class RecordedClip(
     val id: Long,
     val file: File,
-    val look: FilmLook,
+    val grade: MblGrade,
     val targetFps: Int,
-    val aspect: AspectPreset,
+    val aspect: MblAspect,
     val lensLabel: String,
     val durationSec: Float,
     val thumbnail: Bitmap?
 )
 
-data class ControlTile(
-    val id: String,
-    val label: String,
-    val isWide: Boolean = false
-)
+// Rearrangeable Hardware Control Blocks (VWFNDR MBL Style)
+enum class MblBlockId {
+    MODE, SHUTTER, ISO, EV, FOCUS, LENS, CLIP, FPS_RES
+}
+
+// VWFNDR + MBL Tactile Light-Silver / Matte-Charcoal Hardware Palette
+private val MblChassisBg = Color(0xFFE7E6E2)     // Warm anodized silver-stone camera body
+private val MblKeycapFace = Color(0xFFF5F4F0)    // Crisp tactile keycap surface
+private val MblKeycapDim = Color(0xFFD9D8D3)     // Inactive / auto keycap
+private val MblKeycapActive = Color(0xFF18181A)  // Selected / active dark keycap
+private val MblBorderHairline = Color(0xFFC8C7C1)
+private val MblInkPrimary = Color(0xFF141416)
+private val MblInkSecondary = Color(0xFF6E6D68)
+private val MblAccentOrange = Color(0xFFFF4D1C)  // Iconic Japanese camera index orange
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -218,18 +231,20 @@ fun PermissionGate() {
     }
 
     if (granted) {
-        VwfndrClipCameraScreen()
+        VwfndrMblVideoApp()
     } else {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color(0xFF0B0B0C)),
+                .background(MblChassisBg),
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = "TAP TO GRANT CAMERA & MIC",
-                color = Color.White,
+                text = "(っ◔◡◔)っ[°◉]¨
+TAP TO ENABLE CAMERA",
+                color = MblInkPrimary,
                 fontFamily = FontFamily.Monospace,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.clickable { launcher.launch(permissions) }
             )
         }
@@ -263,21 +278,21 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
             val label = when {
                 isFront -> "FRONT"
                 isMacro -> "MACRO"
-                id == "0" -> "1X MAIN"
-                focal < 2.6f -> "UW"
+                id == "0" -> "1X"
+                focal < 2.6f -> "0.6X"
                 focal > 6.0f -> "TELE"
-                else -> "AUX #$id"
+                else -> "AUX#$id"
             }
-
+            val eqMm = "${(focal * 5.6f).roundToInt()}mm"
             val uniqueLabel = if (detected.any { it.label == label }) "$label-$id" else label
 
             detected.add(
                 DetectedLens(
                     cameraId = id,
                     label = uniqueLabel,
+                    mmLabel = eqMm,
                     isFront = isFront,
                     isMacro = isMacro,
-                    focalLength = focal,
                     zoomRatio = 1f,
                     useDirectIdFilter = true
                 )
@@ -292,9 +307,9 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
             DetectedLens(
                 cameraId = mainLens.cameraId,
                 label = "2X",
+                mmLabel = "48mm",
                 isFront = false,
                 isMacro = false,
-                focalLength = mainLens.focalLength * 2f,
                 zoomRatio = 2.0f,
                 useDirectIdFilter = true
             )
@@ -303,8 +318,8 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
 
     return detected.ifEmpty {
         listOf(
-            DetectedLens("0", "1X MAIN", isFront = false, isMacro = false, focalLength = 4.2f, useDirectIdFilter = false),
-            DetectedLens("1", "FRONT", isFront = true, isMacro = false, focalLength = 3.2f, useDirectIdFilter = false)
+            DetectedLens("0", "1X", "24mm", isFront = false, isMacro = false, useDirectIdFilter = false),
+            DetectedLens("1", "FRONT", "26mm", isFront = true, isMacro = false, useDirectIdFilter = false)
         )
     }
 }
@@ -312,43 +327,48 @@ fun probeAllPhysicalLenses(context: Context): List<DetectedLens> {
 @OptIn(ExperimentalCamera2Interop::class, UnstableApi::class)
 @SuppressLint("MissingPermission")
 @Composable
-fun VwfndrClipCameraScreen() {
+fun VwfndrMblVideoApp() {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val haptics = LocalHapticFeedback.current
 
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
 
-    val tiles = remember {
+    // VWFNDR + MBL state
+    var aspectIndex by remember { mutableIntStateOf(2) } // Default 4:3 (authentic MBL default)
+    var exposureMode by remember { mutableStateOf(ExposureMode.AUTO) }
+    var activeGrade by remember { mutableStateOf(MblGrade.NATURAL) }
+
+    // Rearrangeable control block order + Edit Lock toggle
+    val blockOrder = remember {
         mutableStateListOf(
-            ControlTile("LENS", "LENS"),
-            ControlTile("CLIP", "CLIP"),
-            ControlTile("ISO", "ISO"),
-            ControlTile("FOCUS", "FOCUS"),
-            ControlTile("SPEED", "SHUTTER"),
-            ControlTile("EV", "EV"),
-            ControlTile("FPS", "FPS"),
-            ControlTile("RES", "RES")
+            MblBlockId.MODE,
+            MblBlockId.SHUTTER,
+            MblBlockId.ISO,
+            MblBlockId.EV,
+            MblBlockId.FOCUS,
+            MblBlockId.LENS,
+            MblBlockId.CLIP,
+            MblBlockId.FPS_RES
         )
     }
-    var isGridEditMode by remember { mutableStateOf(false) }
-    var selectedTileId by remember { mutableStateOf("ISO") }
+    var isEditLocked by remember { mutableStateOf(true) }
 
-    var isoNorm by remember { mutableStateOf<Float?>(null) }
-    var focusNorm by remember { mutableStateOf<Float?>(null) }
-    var speedNorm by remember { mutableStateOf<Float?>(null) }
-    var evNorm by remember { mutableStateOf(0.5f) }
+    // Exposure & Focus values (0f..1f)
+    var shutterNorm by remember { mutableFloatStateOf(0.42f) } // ~1/50s
+    var isoNorm by remember { mutableFloatStateOf(0.20f) }     // ~ISO 200
+    var evNorm by remember { mutableFloatStateOf(0.50f) }      // 0.0 EV
+    var focusNorm by remember { mutableStateOf<Float?>(null) } // null = AF
 
-    val clipDurations = listOf(1, 2, 3, 5, 10, 0)
-    var clipDurationIdx by remember { mutableIntStateOf(2) }
-
+    // Video-specific settings
+    val clipDurations = listOf(1, 2, 3, 5, 10, 0) // 0 = FREE
+    var clipDurIdx by remember { mutableIntStateOf(2) } // Default 3s
     val fpsOptions = listOf(5, 12, 18, 24, 30, 60, 120)
-    var fpsIdx by remember { mutableIntStateOf(3) }
-
+    var fpsIdx by remember { mutableIntStateOf(3) } // Default 24fps
     var is1080p by remember { mutableStateOf(true) }
-    var aspectIndex by remember { mutableIntStateOf(2) }
-    var activeLook by remember { mutableStateOf(FilmLook.CLEAN) }
 
+    // Camera & Recording state
     var camera by remember { mutableStateOf<Camera?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -357,13 +377,17 @@ fun VwfndrClipCameraScreen() {
     var clipProgress by remember { mutableFloatStateOf(0f) }
 
     val recordedClips = remember { mutableStateListOf<RecordedClip>() }
-    var showReviewPanel by remember { mutableStateOf(false) }
+    var showRollDrawer by remember { mutableStateOf(false) }
     var isExporting by remember { mutableStateOf(false) }
 
-    val currentAspect = AspectPreset.entries[aspectIndex]
-    val animatedRatio by animateFloatAsState(targetValue = currentAspect.ratio, label = "aspect")
+    val currentAspect = MblAspect.entries[aspectIndex]
+    val animatedRatio by animateFloatAsState(
+        targetValue = currentAspect.ratio,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow, dampingRatio = 0.85f),
+        label = "mbl_aspect"
+    )
     val currentLens = lensOptions[lensIdx.coerceIn(0, lensOptions.lastIndex)]
-    val currentClipSec = clipDurations[clipDurationIdx]
+    val currentClipSec = clipDurations[clipDurIdx]
     val currentFps = fpsOptions[fpsIdx]
 
     val previewView = remember {
@@ -375,9 +399,9 @@ fun VwfndrClipCameraScreen() {
 
     fun startClipRecording(vc: VideoCapture<Recorder>?) {
         val capture = vc ?: return
-        val tempFile = File(context.cacheDir, "clip_${System.currentTimeMillis()}.mp4")
+        val tempFile = File(context.cacheDir, "mbl_${System.currentTimeMillis()}.mp4")
         val outputOptions = FileOutputOptions.Builder(tempFile).build()
-        val capturedLook = activeLook
+        val capturedGrade = activeGrade
         val capturedFps = currentFps
         val capturedAspect = currentAspect
         val capturedLens = currentLens.label
@@ -398,7 +422,7 @@ fun VwfndrClipCameraScreen() {
                             RecordedClip(
                                 id = System.nanoTime(),
                                 file = tempFile,
-                                look = capturedLook,
+                                grade = capturedGrade,
                                 targetFps = capturedFps,
                                 aspect = capturedAspect,
                                 lensLabel = capturedLens,
@@ -423,19 +447,18 @@ fun VwfndrClipCameraScreen() {
     LaunchedEffect(isRecording, currentClipSec) {
         if (isRecording && currentClipSec > 0) {
             val totalMs = currentClipSec * 1000L
-            val stepMs = 50L
+            val stepMs = 40L
             var elapsed = 0L
             while (isRecording && elapsed < totalMs) {
                 delay(stepMs)
                 elapsed += stepMs
                 clipProgress = (elapsed.toFloat() / totalMs).coerceIn(0f, 1f)
             }
-            if (isRecording) {
-                stopClipRecording()
-            }
+            if (isRecording) stopClipRecording()
         }
     }
 
+    // Bind physical camera sensor (including macro/aux)
     LaunchedEffect(lensIdx, is1080p, fpsIdx) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
@@ -470,40 +493,29 @@ fun VwfndrClipCameraScreen() {
         }
 
         try {
-            val cam = provider.bindToLifecycle(
-                lifecycleOwner,
-                selector,
-                preview,
-                vc
-            )
+            val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
             camera = cam
             val minZoom = cam.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
             val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
             cam.cameraControl.setZoomRatio(currentLens.zoomRatio.coerceIn(minZoom, maxZoom))
-            if (resumeAfterLensSwitch) {
-                startClipRecording(vc)
-            }
-        } catch (e: Exception) {
+            if (resumeAfterLensSwitch) startClipRecording(vc)
+        } catch (_: Exception) {
             try {
-                val fallbackSelector = if (currentLens.isFront) {
-                    CameraSelector.DEFAULT_FRONT_CAMERA
-                } else {
-                    CameraSelector.DEFAULT_BACK_CAMERA
-                }
-                val cam = provider.bindToLifecycle(lifecycleOwner, fallbackSelector, preview, vc)
+                val fallback = if (currentLens.isFront) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
+                val cam = provider.bindToLifecycle(lifecycleOwner, fallback, preview, vc)
                 camera = cam
-                Toast.makeText(context, "Using fallback sensor for ${currentLens.label}", Toast.LENGTH_SHORT).show()
                 if (resumeAfterLensSwitch) {
                     resumeAfterLensSwitch = false
                     startClipRecording(vc)
                 }
-            } catch (inner: Exception) {
-                Toast.makeText(context, "Camera error: ${inner.message}", Toast.LENGTH_SHORT).show()
+            } catch (e: Exception) {
+                Toast.makeText(context, "Camera error: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         }
     }
 
-    LaunchedEffect(camera, isoNorm, focusNorm, speedNorm, evNorm, fpsIdx) {
+    // Apply live exposure & focus based on VWFNDR MBL A / P / S / M mode
+    LaunchedEffect(camera, exposureMode, shutterNorm, isoNorm, evNorm, focusNorm, fpsIdx) {
         val cam = camera ?: return@LaunchedEffect
         val info = Camera2CameraInfo.from(cam.cameraInfo)
         val control = Camera2CameraControl.from(cam.cameraControl)
@@ -523,16 +535,17 @@ fun VwfndrClipCameraScreen() {
         } ?: Range(24, 30)
         builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
 
-        if (isoNorm != null || speedNorm != null) {
+        val isManualExposure = exposureMode == ExposureMode.MANUAL || exposureMode == ExposureMode.SHUTTER
+        if (isManualExposure) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
-            val isoVal = isoNorm?.let {
-                (isoRange.lower + it * (isoRange.upper - isoRange.lower)).roundToInt()
-            } ?: 400
-            val expVal = speedNorm?.let {
-                val minNs = expRange.lower.coerceAtLeast(1_000_000L)
-                val maxNs = expRange.upper.coerceAtMost(66_666_666L)
-                (minNs + it * (maxNs - minNs)).toLong()
-            } ?: 16_666_666L
+            val isoVal = if (exposureMode == ExposureMode.MANUAL) {
+                (isoRange.lower + isoNorm * (isoRange.upper - isoRange.lower)).roundToInt()
+            } else {
+                400
+            }
+            val minNs = expRange.lower.coerceAtLeast(1_000_000L)
+            val maxNs = expRange.upper.coerceAtMost(66_666_666L)
+            val expVal = (minNs + shutterNorm * (maxNs - minNs)).toLong()
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, isoVal)
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, expVal)
         } else {
@@ -554,413 +567,274 @@ fun VwfndrClipCameraScreen() {
         control.setCaptureRequestOptions(builder.build())
     }
 
-    val activeRulerValue = when (selectedTileId) {
-        "ISO" -> isoNorm ?: 0.25f
-        "FOCUS" -> focusNorm ?: 0.5f
-        "SPEED" -> speedNorm ?: 0.4f
-        "EV" -> evNorm
-        "CLIP" -> clipDurationIdx.toFloat() / (clipDurations.size - 1)
-        "FPS" -> fpsIdx.toFloat() / (fpsOptions.size - 1)
-        "LENS" -> if (lensOptions.size > 1) lensIdx.toFloat() / (lensOptions.size - 1) else 0f
-        "RES" -> if (is1080p) 1f else 0f
-        else -> 0.5f
-    }
-
-    fun tileDisplayValue(id: String): String = when (id) {
-        "LENS" -> currentLens.label
-        "CLIP" -> if (currentClipSec == 0) "FREE" else "${currentClipSec}S"
-        "ISO" -> isoNorm?.let { "${(100 + it * 3100).roundToInt()}" } ?: "AUTO"
-        "FOCUS" -> focusNorm?.let { "${(it * 100).roundToInt()}%" } ?: "AF"
-        "SPEED" -> speedNorm?.let { "1/${(1000 - it * 985).roundToInt()}" } ?: "AUTO"
-        "EV" -> String.format(Locale.US, "%+.1f", (evNorm - 0.5f) * 4f)
-        "FPS" -> "${currentFps}FPS"
-        "RES" -> if (is1080p && !currentLens.isMacro) "1080P" else "720P"
-        else -> ""
-    }
-
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xFF0B0B0C))
+            .background(MblChassisBg)
             .systemBarsPadding()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // TOP TELEMETRY BAR + EDIT LOCK TOGGLE
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // 1. MINIMAL MBL TOP STRIP (Ratio Pills + Lock Toggle + Film Roll Counter)
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(36.dp)
-                    .padding(horizontal = 8.dp),
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = "ID:${currentLens.cameraId} • ${lensOptions.size} LENSES",
-                    color = Color(0xFF9A9AA0),
-                    fontSize = 11.sp,
-                    fontFamily = FontFamily.Monospace
-                )
-
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                if (isGridEditMode) Color(0xFFFF5A1F) else Color(0xFF1A1A1E),
-                                RoundedCornerShape(2.dp)
-                            )
-                            .border(1.dp, Color(0xFF333338), RoundedCornerShape(2.dp))
-                            .clickable(enabled = !isRecording) {
-                                isGridEditMode = !isGridEditMode
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
+                // Interactive 6-ratio indicator strip (like MBL website & app)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MblAspect.entries.forEachIndexed { idx, preset ->
+                        val active = idx == aspectIndex
                         Text(
-                            text = if (isGridEditMode) "DONE GRID" else "EDIT GRID",
-                            color = if (isGridEditMode) Color.Black else Color(0xFFD0D0D5),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                if (recordedClips.isNotEmpty()) Color(0xFF231712) else Color(0xFF1A1A1E),
-                                RoundedCornerShape(2.dp)
-                            )
-                            .border(
-                                1.dp,
-                                if (recordedClips.isNotEmpty()) Color(0xFFFF5A1F) else Color(0xFF333338),
-                                RoundedCornerShape(2.dp)
-                            )
-                            .clickable(enabled = recordedClips.isNotEmpty() && !isRecording) {
-                                showReviewPanel = true
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "${recordedClips.size} CLIPS",
-                            color = if (recordedClips.isNotEmpty()) Color(0xFFFF5A1F) else Color(0xFF6E6E73),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
+                            text = preset.label,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                            color = if (active) MblInkPrimary else MblInkSecondary,
+                            modifier = Modifier
+                                .clickable {
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    aspectIndex = idx
+                                }
+                                .padding(vertical = 2.dp)
                         )
                     }
                 }
+
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    // Subtle keycap lock toggle for rearranging buttons
+                    Text(
+                        text = if (isEditLocked) "LOCKED" else "ARRANGE",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = if (isEditLocked) MblInkSecondary else Color.White,
+                        modifier = Modifier
+                            .background(
+                                if (isEditLocked) MblKeycapDim else MblAccentOrange,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable(enabled = !isRecording) { isEditLocked = !isEditLocked }
+                            .padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+
+                    // Film Roll / Clip Drawer trigger
+                    Text(
+                        text = "ROLL ${recordedClips.size}",
+                        fontSize = 10.sp,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.Bold,
+                        color = if (recordedClips.isNotEmpty()) Color.White else MblInkSecondary,
+                        modifier = Modifier
+                            .background(
+                                if (recordedClips.isNotEmpty()) MblKeycapActive else MblKeycapDim,
+                                RoundedCornerShape(6.dp)
+                            )
+                            .clickable(enabled = recordedClips.isNotEmpty() && !isRecording) {
+                                showRollDrawer = true
+                            }
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
             }
 
-            // SWIPEABLE ASPECT-RATIO VIEWFINDER
+            // 2. SIGNATURE VWFNDR + MBL MORPHING VIEWFINDER
+            // Drag Left/Right: morphs aspect ratio | Drag Up/Down: opens Film Roll
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .pointerInput(Unit) {
-                        var dragSum = 0f
-                        detectHorizontalDragGestures(
+                        var dx = 0f
+                        var dy = 0f
+                        detectDragGestures(
                             onDragEnd = {
-                                if (dragSum < -55f) {
-                                    aspectIndex = (aspectIndex + 1) % AspectPreset.entries.size
-                                } else if (dragSum > 55f) {
-                                    aspectIndex = (aspectIndex - 1 + AspectPreset.entries.size) % AspectPreset.entries.size
+                                if (abs(dx) > abs(dy) && abs(dx) > 45f) {
+                                    aspectIndex = if (dx < 0) {
+                                        (aspectIndex + 1) % MblAspect.entries.size
+                                    } else {
+                                        (aspectIndex - 1 + MblAspect.entries.size) % MblAspect.entries.size
+                                    }
+                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                } else if (dy < -70f && recordedClips.isNotEmpty() && !isRecording) {
+                                    showRollDrawer = true
                                 }
-                                dragSum = 0f
+                                dx = 0f
+                                dy = 0f
                             }
-                        ) { _, dragAmount -> dragSum += dragAmount }
+                        ) { _, dragAmount ->
+                            dx += dragAmount.x
+                            dy += dragAmount.y
+                        }
                     },
                 contentAlignment = Alignment.Center
             ) {
-                Box(
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .aspectRatio(animatedRatio, matchHeightConstraintsFirst = true)
-                        .border(1.dp, Color(0xFF2C2C30))
-                        .clipToBounds()
+                        .aspectRatio(animatedRatio, matchHeightConstraintsFirst = true),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MblBorderHairline),
+                    color = Color.Black,
+                    shadowElevation = 2.dp
                 ) {
-                    AndroidView(
-                        factory = { previewView },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                    if (activeLook != FilmLook.CLEAN) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(activeLook.previewTint)
+                    Box(modifier = Modifier.fillMaxSize().clipToBounds()) {
+                        AndroidView(
+                            factory = { previewView },
+                            modifier = Modifier.fillMaxSize()
                         )
-                    }
-                    Text(
-                        text = "${currentLens.label} • ${currentAspect.label} • ${activeLook.label}",
-                        color = Color.White,
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .background(Color(0xAA000000), RoundedCornerShape(2.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-            }
-
-            // DIRECT DETECTED LENS BAR
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(34.dp)
-                    .background(Color(0xFF0E0E10))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                lensOptions.forEachIndexed { idx, lens ->
-                    val selected = idx == lensIdx
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                if (selected) Color.White else Color(0xFF1A1A1E),
-                                RoundedCornerShape(2.dp)
+                        if (activeGrade != MblGrade.NATURAL) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(activeGrade.previewOverlay)
                             )
-                            .clickable {
-                                if (idx != lensIdx) {
-                                    if (isRecording) {
-                                        resumeAfterLensSwitch = true
-                                        stopClipRecording()
-                                    }
-                                    lensIdx = idx
-                                }
-                            }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = lens.label,
-                            color = if (selected) Color.Black else Color(0xFFAEAEB2),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-            }
-
-            // DEDICATED DIRECT FILTER BUTTON STRIP
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(38.dp)
-                    .background(Color(0xFF121215))
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                FilmLook.entries.forEach { look ->
-                    val selected = look == activeLook
-                    Box(
-                        modifier = Modifier
-                            .background(
-                                if (selected) Color(0xFFFF5A1F) else Color(0xFF1D1D21),
-                                RoundedCornerShape(2.dp)
-                            )
-                            .clickable { activeLook = look }
-                            .padding(horizontal = 10.dp, vertical = 6.dp)
-                    ) {
-                        Text(
-                            text = look.label,
-                            color = if (selected) Color.Black else Color(0xFFD0D0D5),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace
-                        )
-                    }
-                }
-            }
-
-            // TACTILE HAPTIC RULER DIAL
-            TactileRulerDial(
-                value = activeRulerValue,
-                onValueChange = { next ->
-                    when (selectedTileId) {
-                        "ISO" -> isoNorm = next
-                        "FOCUS" -> focusNorm = next
-                        "SPEED" -> speedNorm = next
-                        "EV" -> evNorm = next
-                        "CLIP" -> clipDurationIdx = (next * (clipDurations.size - 1)).roundToInt()
-                        "FPS" -> if (!isRecording) fpsIdx = (next * (fpsOptions.size - 1)).roundToInt()
-                        "RES" -> if (!isRecording) is1080p = next >= 0.5f
-                        "LENS" -> {
-                            val nextLens = (next * (lensOptions.size - 1)).roundToInt()
-                            if (nextLens != lensIdx) {
-                                if (isRecording) {
-                                    resumeAfterLensSwitch = true
-                                    stopClipRecording()
-                                }
-                                lensIdx = nextLens
-                            }
                         }
+                        // Minimal corner framing reticle
+                        ViewfinderReticleOverlay(
+                            aspectLabel = currentAspect.label,
+                            gradeLabel = activeGrade.label,
+                            lensInfo = "${currentLens.mmLabel} (${currentLens.label})"
+                        )
                     }
-                },
-                onDoubleTap = {
-                    when (selectedTileId) {
-                        "ISO" -> isoNorm = null
-                        "FOCUS" -> focusNorm = null
-                        "SPEED" -> speedNorm = null
-                        "EV" -> evNorm = 0.5f
-                    }
-                }
-            )
-
-            // EDIT MODE HELPER BANNER
-            if (isGridEditMode) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(Color(0xFF231712))
-                        .padding(vertical = 4.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "EDIT MODE: USE < > TO MOVE • [1X/2X] TO RESIZE",
-                        color = Color(0xFFFF5A1F),
-                        fontSize = 10.sp,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold
-                    )
                 }
             }
 
-            // MOVABLE & RESIZABLE TILE GRID
-            LazyVerticalGrid(
-                columns = GridCells.Fixed(4),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(max = 148.dp)
-                    .background(Color(0xFF262629)),
-                horizontalArrangement = Arrangement.spacedBy(1.dp),
-                verticalArrangement = Arrangement.spacedBy(1.dp)
+            // 3. FILM GRADE PRESET PILLS (Natural / Nihon / B+W / Kodak / S16)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                itemsIndexed(
-                    items = tiles,
-                    key = { _, item -> item.id },
-                    span = { _, item -> GridItemSpan(if (item.isWide) 2 else 1) }
-                ) { index, tile ->
-                    val isSelected = tile.id == selectedTileId
-                    val lockedWhileRec = isRecording && (tile.id == "FPS" || tile.id == "RES")
+                MblGrade.entries.forEach { grade ->
+                    val selected = grade == activeGrade
                     Box(
                         modifier = Modifier
-                            .height(68.dp)
+                            .weight(1f)
+                            .height(30.dp)
                             .background(
-                                when {
-                                    isGridEditMode -> Color(0xFF19191E)
-                                    isSelected -> Color(0xFF1F1F24)
-                                    else -> Color(0xFF111113)
-                                }
+                                if (selected) MblKeycapActive else MblKeycapFace,
+                                RoundedCornerShape(8.dp)
                             )
-                            .clickable(enabled = !isGridEditMode && !lockedWhileRec) {
-                                selectedTileId = tile.id
-                                if (tile.id == "LENS") {
+                            .border(1.dp, if (selected) MblKeycapActive else MblBorderHairline, RoundedCornerShape(8.dp))
+                            .clickable {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                activeGrade = grade
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = grade.label,
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (selected) Color.White else MblInkPrimary
+                        )
+                    }
+                }
+            }
+
+            // 4. VWFNDR + MBL TACTILE SLIDING KEYCAP BLOCKS (2 ROWS OF 4)
+            // Slide horizontally directly ON any parameter keycap to scrub its value!
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                blockOrder.chunked(4).forEachIndexed { rowIdx, rowBlocks ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        rowBlocks.forEachIndexed { colIdx, blockId ->
+                            val flatIndex = rowIdx * 4 + colIdx
+                            MblTactileKeycap(
+                                modifier = Modifier.weight(1f),
+                                blockId = blockId,
+                                isEditMode = !isEditLocked,
+                                canMoveLeft = flatIndex > 0,
+                                canMoveRight = flatIndex < blockOrder.lastIndex,
+                                onMoveLeft = {
+                                    val item = blockOrder.removeAt(flatIndex)
+                                    blockOrder.add(flatIndex - 1, item)
+                                },
+                                onMoveRight = {
+                                    val item = blockOrder.removeAt(flatIndex)
+                                    blockOrder.add(flatIndex + 1, item)
+                                },
+                                exposureMode = exposureMode,
+                                shutterNorm = shutterNorm,
+                                isoNorm = isoNorm,
+                                evNorm = evNorm,
+                                focusNorm = focusNorm,
+                                currentLens = currentLens,
+                                currentClipSec = currentClipSec,
+                                currentFps = currentFps,
+                                is1080p = is1080p,
+                                isRecording = isRecording,
+                                onCycleMode = {
+                                    exposureMode = ExposureMode.entries[(exposureMode.ordinal + 1) % ExposureMode.entries.size]
+                                },
+                                onScrubShutter = { delta ->
+                                    if (exposureMode == ExposureMode.AUTO || exposureMode == ExposureMode.PROGRAM) {
+                                        exposureMode = ExposureMode.SHUTTER
+                                    }
+                                    shutterNorm = (shutterNorm + delta).coerceIn(0f, 1f)
+                                },
+                                onScrubIso = { delta ->
+                                    if (exposureMode != ExposureMode.MANUAL) exposureMode = ExposureMode.MANUAL
+                                    isoNorm = (isoNorm + delta).coerceIn(0f, 1f)
+                                },
+                                onScrubEv = { delta ->
+                                    evNorm = (evNorm + delta).coerceIn(0f, 1f)
+                                },
+                                onScrubFocus = { delta ->
+                                    val base = focusNorm ?: 0.5f
+                                    focusNorm = (base + delta).coerceIn(0f, 1f)
+                                },
+                                onResetFocusAuto = { focusNorm = null },
+                                onNextLens = {
                                     if (isRecording) {
                                         resumeAfterLensSwitch = true
                                         stopClipRecording()
                                     }
                                     lensIdx = (lensIdx + 1) % lensOptions.size
+                                },
+                                onCycleClipDur = {
+                                    clipDurIdx = (clipDurIdx + 1) % clipDurations.size
+                                },
+                                onCycleFps = {
+                                    if (!isRecording) fpsIdx = (fpsIdx + 1) % fpsOptions.size
+                                },
+                                onToggleRes = {
+                                    if (!isRecording) is1080p = !is1080p
                                 }
-                            }
-                            .padding(6.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = if (lockedWhileRec) "${tile.label}*" else tile.label,
-                                    fontSize = 10.sp,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (isSelected && !isGridEditMode) Color(0xFFFF5A1F) else Color(0xFF8E8E93)
-                                )
-                                if (isGridEditMode) {
-                                    Text(
-                                        text = if (tile.isWide) "2X" else "1X",
-                                        fontSize = 9.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        fontFamily = FontFamily.Monospace,
-                                        color = Color.Black,
-                                        modifier = Modifier
-                                            .background(Color(0xFFFF5A1F), RoundedCornerShape(2.dp))
-                                            .clickable {
-                                                tiles[index] = tile.copy(isWide = !tile.isWide)
-                                            }
-                                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                                    )
-                                }
-                            }
-
-                            if (isGridEditMode) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = " < ",
-                                        color = if (index > 0) Color.White else Color(0xFF44444A),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier
-                                            .background(Color(0xFF2A2A30), RoundedCornerShape(2.dp))
-                                            .clickable(enabled = index > 0) {
-                                                val item = tiles.removeAt(index)
-                                                tiles.add(index - 1, item)
-                                            }
-                                    )
-                                    Text(
-                                        text = " > ",
-                                        color = if (index < tiles.lastIndex) Color.White else Color(0xFF44444A),
-                                        fontFamily = FontFamily.Monospace,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        modifier = Modifier
-                                            .background(Color(0xFF2A2A30), RoundedCornerShape(2.dp))
-                                            .clickable(enabled = index < tiles.lastIndex) {
-                                                val item = tiles.removeAt(index)
-                                                tiles.add(index + 1, item)
-                                            }
-                                    )
-                                }
-                            } else {
-                                Text(
-                                    text = tileDisplayValue(tile.id),
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFamily = FontFamily.Monospace,
-                                    color = if (lockedWhileRec) Color(0xFF66666B) else Color.White,
-                                    maxLines = 1
-                                )
-                            }
+                            )
                         }
                     }
                 }
             }
 
-            // BOTTOM SHUTTER & REVIEW/STITCH DECK
+            // 5. ICONIC LARGE TACTILE SHUTTER DECK (VWFNDR MBL Signature Hardware Shutter)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(66.dp)
-                    .background(Color(0xFF262629)),
-                horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    .height(74.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                // Big Physical-Feel Shutter / Clip Trigger
                 Box(
                     modifier = Modifier
-                        .weight(2f)
+                        .weight(1f)
                         .fillMaxHeight()
-                        .background(Color(0xFF141416))
-                        .clickable(enabled = !isExporting && !isGridEditMode) {
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(if (isRecording) MblKeycapActive else MblKeycapFace)
+                        .border(1.5.dp, if (isRecording) MblAccentOrange else MblBorderHairline, RoundedCornerShape(16.dp))
+                        .clickable(enabled = !isExporting && isEditLocked) {
+                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                             if (isRecording) {
                                 resumeAfterLensSwitch = false
                                 stopClipRecording()
@@ -976,45 +850,68 @@ fun VwfndrClipCameraScreen() {
                                 .fillMaxHeight()
                                 .fillMaxWidth(clipProgress.coerceIn(0.03f, 1f))
                                 .align(Alignment.CenterStart)
-                                .background(Color(0x66FF3B30))
+                                .background(MblAccentOrange.copy(alpha = 0.28f))
                         )
                     }
-                    Text(
-                        text = if (isRecording) "STOP CLIP" else "REC ${if (currentClipSec == 0) "FREE" else "${currentClipSec}S"}",
-                        color = if (isRecording) Color(0xFFFF453A) else Color.White,
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 15.sp
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Tactile shutter dot
+                        Box(
+                            modifier = Modifier
+                                .size(18.dp)
+                                .background(
+                                    if (isRecording) MblAccentOrange else MblAccentOrange,
+                                    if (isRecording) RoundedCornerShape(4.dp) else CircleShape
+                                )
+                        )
+                        Text(
+                            text = if (isRecording) "STOP" else if (currentClipSec == 0) "REC FREE" else "SHOOT ${currentClipSec}S",
+                            color = if (isRecording) Color.White else MblInkPrimary,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
+                    }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .background(
-                            if (recordedClips.isNotEmpty() && !isRecording && !isExporting) Color(0xFFFF5A1F)
-                            else Color(0xFF141416)
-                        )
-                        .clickable(enabled = recordedClips.isNotEmpty() && !isRecording && !isExporting) {
-                            showReviewPanel = true
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (isExporting) "EXPORTING..." else "REVIEW (${recordedClips.size})",
-                        color = if (recordedClips.isNotEmpty() && !isRecording && !isExporting) Color.Black else Color(0xFF55555A),
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
+                // Quick Film Roll / Stitch Keycap
+                if (recordedClips.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .width(96.dp)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MblAccentOrange)
+                            .clickable(enabled = !isRecording && !isExporting) {
+                                showRollDrawer = true
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text(
+                                text = "STITCH",
+                                color = Color.White,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                            Text(
+                                text = "${recordedClips.size} CLIPS",
+                                color = Color.White.copy(alpha = 0.85f),
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 10.sp
+                            )
+                        }
+                    }
                 }
             }
         }
 
-        // CLIP REVIEW, REORDER & EXPORT OVERLAY PANEL
-        if (showReviewPanel) {
-            ClipReviewPanel(
+        // FILM ROLL TIMELINE & REORDER SHEET
+        if (showRollDrawer) {
+            MblFilmRollSheet(
                 clips = recordedClips,
                 isExporting = isExporting,
                 onMoveUp = { idx ->
@@ -1029,18 +926,18 @@ fun VwfndrClipCameraScreen() {
                         recordedClips.add(idx + 1, item)
                     }
                 },
-                onCycleClipLook = { idx ->
-                    val clip = recordedClips[idx]
-                    val nextLookIdx = (clip.look.ordinal + 1) % FilmLook.entries.size
-                    recordedClips[idx] = clip.copy(look = FilmLook.entries[nextLookIdx])
+                onCycleGrade = { idx ->
+                    val c = recordedClips[idx]
+                    val next = MblGrade.entries[(c.grade.ordinal + 1) % MblGrade.entries.size]
+                    recordedClips[idx] = c.copy(grade = next)
                 },
-                onDeleteClip = { idx ->
+                onDelete = { idx ->
                     val removed = recordedClips.removeAt(idx)
                     removed.file.delete()
-                    if (recordedClips.isEmpty()) showReviewPanel = false
+                    if (recordedClips.isEmpty()) showRollDrawer = false
                 },
-                onClose = { if (!isExporting) showReviewPanel = false },
-                onExportAll = {
+                onClose = { if (!isExporting) showRollDrawer = false },
+                onExport = {
                     isExporting = true
                     exportStitchedClips(
                         context = context,
@@ -1051,7 +948,7 @@ fun VwfndrClipCameraScreen() {
                             if (success) {
                                 recordedClips.forEach { it.file.delete() }
                                 recordedClips.clear()
-                                showReviewPanel = false
+                                showRollDrawer = false
                             }
                         }
                     )
@@ -1062,45 +959,302 @@ fun VwfndrClipCameraScreen() {
 }
 
 @Composable
-fun ClipReviewPanel(
+fun ViewfinderReticleOverlay(
+    aspectLabel: String,
+    gradeLabel: String,
+    lensInfo: String
+) {
+    Box(modifier = Modifier.fillMaxSize().padding(10.dp)) {
+        // Subtle Japanese-camera style viewfinder corner ticks
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val tick = 10.dp.toPx()
+            val stroke = 1.dp.toPx()
+            val c = Color.White.copy(alpha = 0.55f)
+            // Top-left
+            drawLine(c, Offset(0f, 0f), Offset(tick, 0f), stroke)
+            drawLine(c, Offset(0f, 0f), Offset(0f, tick), stroke)
+            // Top-right
+            drawLine(c, Offset(size.width, 0f), Offset(size.width - tick, 0f), stroke)
+            drawLine(c, Offset(size.width, 0f), Offset(size.width, tick), stroke)
+            // Bottom-left
+            drawLine(c, Offset(0f, size.height), Offset(tick, size.height), stroke)
+            drawLine(c, Offset(0f, size.height), Offset(0f, size.height - tick), stroke)
+            // Bottom-right
+            drawLine(c, Offset(size.width, size.height), Offset(size.width - tick, size.height), stroke)
+            drawLine(c, Offset(size.width, size.height), Offset(size.width, size.height - tick), stroke)
+        }
+
+        Row(
+            modifier = Modifier.align(Alignment.BottomStart),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = "$aspectLabel • $lensInfo",
+                color = Color.White,
+                fontSize = 10.sp,
+                fontFamily = FontFamily.Monospace,
+                modifier = Modifier
+                    .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(4.dp))
+                    .padding(horizontal = 6.dp, vertical = 2.dp)
+            )
+        }
+    }
+}
+
+@Composable
+fun MblTactileKeycap(
+    modifier: Modifier = Modifier,
+    blockId: MblBlockId,
+    isEditMode: Boolean,
+    canMoveLeft: Boolean,
+    canMoveRight: Boolean,
+    onMoveLeft: () -> Unit,
+    onMoveRight: () -> Unit,
+    exposureMode: ExposureMode,
+    shutterNorm: Float,
+    isoNorm: Float,
+    evNorm: Float,
+    focusNorm: Float?,
+    currentLens: DetectedLens,
+    currentClipSec: Int,
+    currentFps: Int,
+    is1080p: Boolean,
+    isRecording: Boolean,
+    onCycleMode: () -> Unit,
+    onScrubShutter: (Float) -> Unit,
+    onScrubIso: (Float) -> Unit,
+    onScrubEv: (Float) -> Unit,
+    onScrubFocus: (Float) -> Unit,
+    onResetFocusAuto: () -> Unit,
+    onNextLens: () -> Unit,
+    onCycleClipDur: () -> Unit,
+    onCycleFps: () -> Unit,
+    onToggleRes: () -> Unit
+) {
+    val haptics = LocalHapticFeedback.current
+    var tickAccumulator by remember { mutableFloatStateOf(0f) }
+
+    // VWFNDR MBL authentic behavior: controls grey out when automated in current Priority Mode
+    val isActiveInMode = when (blockId) {
+        MblBlockId.MODE -> true
+        MblBlockId.SHUTTER -> exposureMode == ExposureMode.SHUTTER || exposureMode == ExposureMode.MANUAL
+        MblBlockId.ISO -> exposureMode == ExposureMode.MANUAL
+        MblBlockId.EV -> exposureMode == ExposureMode.AUTO || exposureMode == ExposureMode.PROGRAM
+        MblBlockId.FOCUS -> focusNorm != null
+        MblBlockId.LENS -> true
+        MblBlockId.CLIP -> true
+        MblBlockId.FPS_RES -> !isRecording
+    }
+
+    val topLabel = when (blockId) {
+        MblBlockId.MODE -> "MODE"
+        MblBlockId.SHUTTER -> "SHUT"
+        MblBlockId.ISO -> "ISO"
+        MblBlockId.EV -> "EV"
+        MblBlockId.FOCUS -> "FOC"
+        MblBlockId.LENS -> currentLens.mmLabel
+        MblBlockId.CLIP -> "CLIP"
+        MblBlockId.FPS_RES -> if (is1080p && !currentLens.isMacro) "1080P" else "720P"
+    }
+
+    val mainValue = when (blockId) {
+        MblBlockId.MODE -> exposureMode.code
+        MblBlockId.SHUTTER -> if (isActiveInMode) "1/${(1000 - shutterNorm * 985).roundToInt()}" else "Auto"
+        MblBlockId.ISO -> if (isActiveInMode) "${(100 + isoNorm * 3100).roundToInt()}" else "Auto"
+        MblBlockId.EV -> String.format(Locale.US, "%+.1f", (evNorm - 0.5f) * 4f)
+        MblBlockId.FOCUS -> focusNorm?.let { "${(it * 100).roundToInt()}%" } ?: "AF"
+        MblBlockId.LENS -> currentLens.label
+        MblBlockId.CLIP -> if (currentClipSec == 0) "FREE" else "${currentClipSec}s"
+        MblBlockId.FPS_RES -> "${currentFps}p"
+    }
+
+    val scrubbable = blockId in listOf(MblBlockId.SHUTTER, MblBlockId.ISO, MblBlockId.EV, MblBlockId.FOCUS)
+
+    Box(
+        modifier = modifier
+            .height(58.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(
+                when {
+                    isEditMode -> MblKeycapFace
+                    blockId == MblBlockId.MODE -> MblKeycapActive
+                    isActiveInMode -> MblKeycapFace
+                    else -> MblKeycapDim
+                }
+            )
+            .border(
+                1.dp,
+                if (isEditMode) MblAccentOrange else MblBorderHairline,
+                RoundedCornerShape(10.dp)
+            )
+            .pointerInput(blockId, isEditMode, isRecording) {
+                if (!isEditMode) {
+                    detectTapGestures(
+                        onTap = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            when (blockId) {
+                                MblBlockId.MODE -> onCycleMode()
+                                MblBlockId.LENS -> onNextLens()
+                                MblBlockId.CLIP -> onCycleClipDur()
+                                MblBlockId.FPS_RES -> onCycleFps()
+                                MblBlockId.FOCUS -> if (focusNorm == null) onScrubFocus(0f) else onResetFocusAuto()
+                                MblBlockId.SHUTTER -> onScrubShutter(0f)
+                                MblBlockId.ISO -> onScrubIso(0f)
+                                else -> {}
+                            }
+                        },
+                        onDoubleTap = {
+                            if (blockId == MblBlockId.FPS_RES) {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                onToggleRes()
+                            } else if (blockId == MblBlockId.FOCUS) {
+                                onResetFocusAuto()
+                            }
+                        }
+                    )
+                }
+            }
+            .pointerInput(blockId, isEditMode, exposureMode) {
+                if (!isEditMode && scrubbable) {
+                    detectHorizontalDragGestures { _, dragAmount ->
+                        val delta = dragAmount / 280f
+                        tickAccumulator += dragAmount
+                        if (abs(tickAccumulator) > 18f) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            tickAccumulator = 0f
+                        }
+                        when (blockId) {
+                            MblBlockId.SHUTTER -> onScrubShutter(delta)
+                            MblBlockId.ISO -> onScrubIso(delta)
+                            MblBlockId.EV -> onScrubEv(delta)
+                            MblBlockId.FOCUS -> onScrubFocus(delta)
+                            else -> {}
+                        }
+                    }
+                }
+            }
+            .padding(horizontal = 8.dp, vertical = 6.dp)
+    ) {
+        if (isEditMode) {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = topLabel,
+                    fontSize = 9.sp,
+                    fontFamily = FontFamily.Monospace,
+                    color = MblAccentOrange,
+                    fontWeight = FontWeight.Bold
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "<",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (canMoveLeft) MblInkPrimary else MblBorderHairline,
+                        modifier = Modifier.clickable(enabled = canMoveLeft) { onMoveLeft() }
+                    )
+                    Text(
+                        text = ">",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (canMoveRight) MblInkPrimary else MblBorderHairline,
+                        modifier = Modifier.clickable(enabled = canMoveRight) { onMoveRight() }
+                    )
+                }
+            }
+        } else {
+            Column(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = topLabel,
+                        fontSize = 9.sp,
+                        fontFamily = FontFamily.Monospace,
+                        color = if (blockId == MblBlockId.MODE) Color.White.copy(alpha = 0.7f) else MblInkSecondary
+                    )
+                    if (scrubbable && isActiveInMode) {
+                        Text(
+                            text = "↔",
+                            fontSize = 9.sp,
+                            color = MblAccentOrange,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+                Text(
+                    text = mainValue,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    fontFamily = FontFamily.Monospace,
+                    color = when {
+                        blockId == MblBlockId.MODE -> Color.White
+                        isActiveInMode -> MblInkPrimary
+                        else -> MblInkSecondary
+                    },
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MblFilmRollSheet(
     clips: List<RecordedClip>,
     isExporting: Boolean,
     onMoveUp: (Int) -> Unit,
     onMoveDown: (Int) -> Unit,
-    onCycleClipLook: (Int) -> Unit,
-    onDeleteClip: (Int) -> Unit,
+    onCycleGrade: (Int) -> Unit,
+    onDelete: (Int) -> Unit,
     onClose: () -> Unit,
-    onExportAll: () -> Unit
+    onExport: () -> Unit
 ) {
-    val totalSeconds = clips.sumOf { it.durationSec.toDouble() }.toFloat()
+    val totalSec = clips.sumOf { it.durationSec.toDouble() }.toFloat()
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xF50B0B0C))
-            .padding(12.dp)
+            .background(MblChassisBg)
+            .padding(14.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 10.dp),
+                .padding(bottom = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "TIMELINE // ${clips.size} CLIPS (${String.format(Locale.US, "%.1fs", totalSeconds)})",
-                color = Color.White,
+                text = "FILM ROLL // ${clips.size} CLIPS (${String.format(Locale.US, "%.1fs", totalSec)})",
+                color = MblInkPrimary,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp
             )
             Text(
-                text = "[CLOSE]",
-                color = Color(0xFF9A9AA0),
+                text = "CLOSE",
+                color = MblInkSecondary,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 12.sp,
-                modifier = Modifier.clickable(enabled = !isExporting) { onClose() }
+                modifier = Modifier
+                    .background(MblKeycapDim, RoundedCornerShape(6.dp))
+                    .clickable(enabled = !isExporting) { onClose() }
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
             )
         }
 
@@ -1110,21 +1264,21 @@ fun ClipReviewPanel(
                 .fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            lazyListItemsIndexed(clips, key = { _, clip -> clip.id }) { index, clip ->
+            itemsIndexed(clips, key = { _, c -> c.id }) { index, clip ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF151518))
-                        .border(1.dp, Color(0xFF2B2B30))
+                        .background(MblKeycapFace, RoundedCornerShape(10.dp))
+                        .border(1.dp, MblBorderHairline, RoundedCornerShape(10.dp))
                         .padding(8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
-                            .background(Color.Black)
-                            .border(1.dp, Color(0xFF333338)),
+                            .size(54.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black),
                         contentAlignment = Alignment.Center
                     ) {
                         if (clip.thumbnail != null) {
@@ -1136,7 +1290,7 @@ fun ClipReviewPanel(
                             )
                         } else {
                             Text(
-                                text = "#${index + 1}",
+                                text = "0${index + 1}",
                                 color = Color.White,
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp
@@ -1146,28 +1300,26 @@ fun ClipReviewPanel(
 
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "TAKE 0${index + 1} • ${String.format(Locale.US, "%.1fs", clip.durationSec)}",
-                            color = Color.White,
+                            text = "0${index + 1} • ${String.format(Locale.US, "%.1fs", clip.durationSec)}",
+                            color = MblInkPrimary,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
                         )
                         Text(
-                            text = "${clip.lensLabel} • ${clip.aspect.label} • ${clip.targetFps}FPS",
-                            color = Color(0xFF8E8E93),
+                            text = "${clip.lensLabel} • ${clip.aspect.label} • ${clip.targetFps}fps",
+                            color = MblInkSecondary,
                             fontFamily = FontFamily.Monospace,
                             fontSize = 10.sp
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "LOOK: ${clip.look.label} (TAP)",
-                            color = Color(0xFFFF5A1F),
+                            text = "GRADE: ${clip.grade.label}",
+                            color = MblAccentOrange,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
                             fontSize = 10.sp,
-                            modifier = Modifier.clickable(enabled = !isExporting) {
-                                onCycleClipLook(index)
-                            }
+                            modifier = Modifier.clickable(enabled = !isExporting) { onCycleGrade(index) }
                         )
                     }
 
@@ -1177,36 +1329,36 @@ fun ClipReviewPanel(
                     ) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             Text(
-                                text = " UP ",
-                                color = if (index > 0) Color.White else Color(0xFF44444A),
+                                text = "↑",
+                                color = if (index > 0) MblInkPrimary else MblBorderHairline,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier
-                                    .background(Color(0xFF242429))
+                                    .background(MblKeycapDim, RoundedCornerShape(4.dp))
                                     .clickable(enabled = index > 0 && !isExporting) { onMoveUp(index) }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                             Text(
-                                text = " DN ",
-                                color = if (index < clips.lastIndex) Color.White else Color(0xFF44444A),
+                                text = "↓",
+                                color = if (index < clips.lastIndex) MblInkPrimary else MblBorderHairline,
                                 fontFamily = FontFamily.Monospace,
-                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier
-                                    .background(Color(0xFF242429))
+                                    .background(MblKeycapDim, RoundedCornerShape(4.dp))
                                     .clickable(enabled = index < clips.lastIndex && !isExporting) { onMoveDown(index) }
-                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp)
                             )
                         }
                         Text(
                             text = "DEL",
-                            color = Color(0xFFFF453A),
+                            color = Color.White,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             modifier = Modifier
-                                .background(Color(0xFF261414))
-                                .clickable(enabled = !isExporting) { onDeleteClip(index) }
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
+                                .background(MblInkPrimary, RoundedCornerShape(4.dp))
+                                .clickable(enabled = !isExporting) { onDelete(index) }
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
                         )
                     }
                 }
@@ -1218,13 +1370,14 @@ fun ClipReviewPanel(
                 .fillMaxWidth()
                 .height(56.dp)
                 .padding(top = 8.dp)
-                .background(if (isExporting) Color(0xFF333338) else Color(0xFFFF5A1F))
-                .clickable(enabled = !isExporting && clips.isNotEmpty()) { onExportAll() },
+                .clip(RoundedCornerShape(12.dp))
+                .background(if (isExporting) MblKeycapActive else MblAccentOrange)
+                .clickable(enabled = !isExporting && clips.isNotEmpty()) { onExport() },
             contentAlignment = Alignment.Center
         ) {
             Text(
-                text = if (isExporting) "STITCHING & EXPORTING..." else "STITCH & SAVE TO MOVIES",
-                color = if (isExporting) Color.White else Color.Black,
+                text = if (isExporting) "STITCHING FILM ROLL..." else "EXPORT STITCHED MP4",
+                color = Color.White,
                 fontFamily = FontFamily.Monospace,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp
@@ -1250,61 +1403,6 @@ fun extractClipMetadata(file: File): Pair<Float, Bitmap?> {
     }
 }
 
-@Composable
-fun TactileRulerDial(
-    value: Float,
-    onValueChange: (Float) -> Unit,
-    onDoubleTap: () -> Unit
-) {
-    val haptics = LocalHapticFeedback.current
-    var lastTick by remember { mutableIntStateOf((value * 40).toInt()) }
-
-    Canvas(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .background(Color(0xFF0E0E10))
-            .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { onDoubleTap() })
-            }
-            .pointerInput(value) {
-                detectHorizontalDragGestures { _, dragAmount ->
-                    val next = (value - dragAmount / 550f).coerceIn(0f, 1f)
-                    val tick = (next * 40).toInt()
-                    if (tick != lastTick) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        lastTick = tick
-                    }
-                    onValueChange(next)
-                }
-            }
-    ) {
-        val centerX = size.width / 2f
-        val spacing = 14.dp.toPx()
-        val offsetTicks = value * 40f
-
-        for (i in -20..60) {
-            val x = centerX + (i - offsetTicks) * spacing
-            if (x in 0f..size.width) {
-                val isMajor = i % 5 == 0
-                val tickHeight = if (isMajor) 20.dp.toPx() else 10.dp.toPx()
-                drawLine(
-                    color = if (isMajor) Color(0xFF9A9AA0) else Color(0xFF3A3A3E),
-                    start = Offset(x, size.height - tickHeight - 8.dp.toPx()),
-                    end = Offset(x, size.height - 8.dp.toPx()),
-                    strokeWidth = if (isMajor) 2.dp.toPx() else 1.dp.toPx()
-                )
-            }
-        }
-        drawLine(
-            color = Color(0xFFFF5A1F),
-            start = Offset(centerX, 6.dp.toPx()),
-            end = Offset(centerX, size.height - 6.dp.toPx()),
-            strokeWidth = 2.5.dp.toPx()
-        )
-    }
-}
-
 @OptIn(UnstableApi::class)
 fun exportStitchedClips(
     context: Context,
@@ -1314,14 +1412,14 @@ fun exportStitchedClips(
     if (clips.isEmpty()) return
 
     val timestamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(System.currentTimeMillis())
-    val fileName = "VWFNDR_$timestamp.mp4"
+    val fileName = "VWFNDR_MBL_$timestamp.mp4"
     val tempExport = File(context.cacheDir, fileName)
 
     val firstAspect = clips.first().aspect
     val editedItems = clips.map { clip ->
         val effects = mutableListOf<Effect>()
-        if (clip.look != FilmLook.CLEAN) {
-            val m = clip.look.rgbMatrix4x4
+        if (clip.grade != MblGrade.NATURAL) {
+            val m = clip.grade.rgbMatrix4x4
             effects.add(RgbMatrix { _, _ -> m })
         }
         if (clip.targetFps < 24) {
@@ -1329,8 +1427,8 @@ fun exportStitchedClips(
         }
         effects.add(
             Presentation.createForWidthAndHeight(
-                firstAspect.exportWidth,
-                firstAspect.exportHeight,
+                firstAspect.exportW,
+                firstAspect.exportH,
                 Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
             )
         )
