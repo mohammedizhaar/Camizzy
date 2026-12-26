@@ -715,9 +715,11 @@ fun VwfndrVueCameraApp() {
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
             values
         ).build()
+        val photoFilter = activeFilter
         capture.takePicture(output, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
             override fun onImageSaved(result: ImageCapture.OutputFileResults) {
                 result.savedUri?.let { uri ->
+                    applyFilmFilterToSavedPhoto(context, uri, photoFilter)
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
                         context.contentResolver.update(uri, ready, null, null)
@@ -2137,6 +2139,49 @@ fun VueVlogEditorScreen(
             }
         }
     }
+}
+
+fun applyFilmFilterToSavedPhoto(context: Context, uri: Uri, filter: FilmFilter) {
+    if (filter == FilmFilter.NATURAL) return
+    val source = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
+    }.getOrNull() ?: return
+    val output = runCatching {
+        Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also { result ->
+            val canvas = android.graphics.Canvas(result)
+            val m = filter.matrix4x4
+            val colorMatrix = android.graphics.ColorMatrix(floatArrayOf(
+                m[0], m[1], m[2], m[3], 0f,
+                m[4], m[5], m[6], m[7], 0f,
+                m[8], m[9], m[10], m[11], 0f,
+                m[12], m[13], m[14], m[15], 0f
+            ))
+            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                colorFilter = android.graphics.ColorMatrixColorFilter(colorMatrix)
+            }
+            canvas.drawBitmap(source, 0f, 0f, paint)
+            if (filter.overlay != Color.Transparent) {
+                canvas.drawColor(
+                    android.graphics.Color.argb(
+                        (filter.overlay.alpha * 255f).roundToInt(),
+                        (filter.overlay.red * 255f).roundToInt(),
+                        (filter.overlay.green * 255f).roundToInt(),
+                        (filter.overlay.blue * 255f).roundToInt()
+                    ),
+                    android.graphics.PorterDuff.Mode.SRC_OVER
+                )
+            }
+        }
+    }.getOrNull()
+    if (output != null) {
+        runCatching {
+            context.contentResolver.openOutputStream(uri, "w")?.use {
+                output.compress(Bitmap.CompressFormat.JPEG, 96, it)
+            }
+        }
+        output.recycle()
+    }
+    source.recycle()
 }
 
 fun formatEvFraction(evNorm: Float): String {
