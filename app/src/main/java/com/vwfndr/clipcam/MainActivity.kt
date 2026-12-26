@@ -1089,16 +1089,33 @@ fun VwfndrVueCameraApp() {
                         .height(5.dp)
                         .clip(CircleShape)
                         .background(if (isSettingsExpanded) NeonLime else Color.White.copy(alpha = 0.8f))
-                        .pointerInput(isRecording) {
-                            var dy = 0f
-                            detectVerticalDragGestures(
+                        .pointerInput(isRecording, isPhotoMode, isWideAspect) {
+                            var dragX = 0f
+                            var dragY = 0f
+                            detectDragGestures(
                                 onDragEnd = {
-                                    if (dy < -115f && !isRecording) { showSettingsPage = true; isSettingsExpanded = false }
-                                    else if (dy < -25f && !isRecording) isSettingsExpanded = true
-                                    else if (dy > 25f) isSettingsExpanded = false
-                                    dy = 0f
+                                    if (!isRecording) {
+                                        when {
+                                            kotlin.math.abs(dragX) > 36.dp.toPx() &&
+                                                kotlin.math.abs(dragX) > kotlin.math.abs(dragY) -> {
+                                                // Restore the original left/right mode slide on the bottom handle.
+                                                isPhotoMode = dragX > 0f
+                                            }
+                                            dragY < -25.dp.toPx() -> isSettingsExpanded = true
+                                            dragY > 25.dp.toPx() -> isSettingsExpanded = false
+                                        }
+                                    } else if (dragY > 25.dp.toPx()) {
+                                        isSettingsExpanded = false
+                                    }
+                                    dragX = 0f
+                                    dragY = 0f
+                                },
+                                onDrag = { change, amount ->
+                                    change.consume()
+                                    dragX += amount.x
+                                    dragY += amount.y
                                 }
-                            ) { _, dragAmount -> dy += dragAmount }
+                            )
                         }
                         .clickable(enabled = !isRecording) {
                             isSettingsExpanded = !isSettingsExpanded
@@ -1283,47 +1300,15 @@ fun VwfndrVueCameraApp() {
                                         else -> NeonLime
                                     }
                                 )
-                                .pointerInput(isPhotoMode, isRecording, isExporting, isCapturingPhoto) {
-                                    awaitEachGesture {
-                                        val down = awaitFirstDown(requireUnconsumed = false)
-                                        var totalX = 0f
-                                        var totalY = 0f
-                                        var dragStarted = false
-                                        var pointerId = down.id
-                                        while (true) {
-                                            val event = awaitPointerEvent()
-                                            val change = event.changes.firstOrNull { it.id == pointerId }
-                                                ?: event.changes.firstOrNull()
-                                                ?: break
-                                            if (!change.pressed) break
-                                            totalX += change.position.x - change.previousPosition.x
-                                            totalY += change.position.y - change.previousPosition.y
-                                            if (!dragStarted && (kotlin.math.abs(totalX) > viewConfiguration.touchSlop ||
-                                                kotlin.math.abs(totalY) > viewConfiguration.touchSlop)) {
-                                                dragStarted = true
-                                            }
-                                            if (dragStarted) change.consume()
-                                            pointerId = change.id
-                                        }
-                                        if (!isExporting && !isCapturingPhoto && !isRecording && dragStarted) {
-                                            if (kotlin.math.abs(totalY) > 35.dp.toPx() &&
-                                                kotlin.math.abs(totalY) > kotlin.math.abs(totalX)) {
-                                                isPhotoMode = totalY < 0f
-                                            } else if (kotlin.math.abs(totalX) > 48.dp.toPx()) {
-                                                isPhotoMode = totalX > 0f
-                                            }
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        } else if (!dragStarted && !isExporting && !isCapturingPhoto) {
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            if (isPhotoMode) {
-                                                captureStillPhoto()
-                                            } else if (isRecording) {
-                                                resumeAfterLensSwitch = false
-                                                stopClipRecording()
-                                            } else {
-                                                startClipRecording(videoCapture)
-                                            }
-                                        }
+                                .clickable(enabled = !isExporting && !isCapturingPhoto) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    if (isPhotoMode) {
+                                        captureStillPhoto()
+                                    } else if (isRecording) {
+                                        resumeAfterLensSwitch = false
+                                        stopClipRecording()
+                                    } else {
+                                        startClipRecording(videoCapture)
                                     }
                                 },
                             contentAlignment = Alignment.Center
@@ -1355,7 +1340,11 @@ fun VwfndrVueCameraApp() {
             }
 
             // Compact settings row is available in both photo and video modes.
-            AnimatedVisibility(visible = !isRecording, enter = expandVertically(expandFrom = Alignment.Bottom), exit = shrinkVertically(shrinkTowards = Alignment.Bottom)) {
+            AnimatedVisibility(
+                visible = !isRecording && (!isWideAspect || isSettingsExpanded),
+                enter = expandVertically(expandFrom = Alignment.Bottom),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth().height(if (isLandscapeShooting) 48.dp else 54.dp)
                         .background(GridLine).padding(top = 1.dp),
