@@ -49,8 +49,9 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -74,7 +75,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -114,7 +114,6 @@ enum class DialTarget(val label: String) {
     FOCUS("FOCUS")
 }
 
-// Clean curated filters: RAW, B&W, VIVID, LEICA, FUJI, and SLOW SHUTTER (Instagram-style step-print trail)
 enum class FilmFilter(
     val label: String,
     val overlay: Color,
@@ -337,25 +336,21 @@ fun VwfndrVueCameraApp() {
     var cameraMode by remember { mutableStateOf(CameraMode.AUTO) }
     var activeFilter by remember { mutableStateOf(FilmFilter.RAW) }
 
-    // Top row mapped to Tactile Dial Ring
     var activeDialTarget by remember { mutableStateOf(DialTarget.EV) }
-    var speedNorm by remember { mutableStateOf<Float?>(null) } // null = AUTO
-    var evNorm by remember { mutableFloatStateOf(0.5f) }      // 0 EV
-    var isoNorm by remember { mutableStateOf<Float?>(null) }   // null = AUTO
-    var focusNorm by remember { mutableStateOf<Float?>(null) } // null = AF
+    var speedNorm by remember { mutableStateOf<Float?>(null) }
+    var evNorm by remember { mutableFloatStateOf(0.5f) }
+    var isoNorm by remember { mutableStateOf<Float?>(null) }
+    var focusNorm by remember { mutableStateOf<Float?>(null) }
 
-    // Bottom Dock Drawer (slides button rows up to reveal settings tiles underneath)
     var isSettingsExpanded by remember { mutableStateOf(false) }
     var showVueEditor by remember { mutableStateOf(false) }
 
-    // Settings Tiles (Resolution, Separate FPS, Expanded Clip Duration options)
     var is1080p by remember { mutableStateOf(true) }
     val fpsOptions = listOf(5, 8, 12, 18, 24, 30, 48, 60, 120)
-    var fpsIdx by remember { mutableIntStateOf(4) } // 24fps
-    val clipDurations = listOf(1, 2, 3, 5, 8, 10, 15, 30, 0) // 0 = FREE
-    var clipDurIdx by remember { mutableIntStateOf(2) } // 3s default
+    var fpsIdx by remember { mutableIntStateOf(4) }
+    val clipDurations = listOf(1, 2, 3, 5, 8, 10, 15, 30, 0)
+    var clipDurIdx by remember { mutableIntStateOf(2) }
 
-    // Recording & Clips
     var camera by remember { mutableStateOf<Camera?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
@@ -377,7 +372,6 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    // Slow shutter live preview ghost frame (Instagram slow-shutter trail feel)
     var slowGhostBitmap by remember { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(activeFilter) {
         if (activeFilter.isSlowShutter) {
@@ -451,7 +445,6 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    // Bind CameraX sensor (rebinds only when lens, resolution, or FPS changes—NOT during EV/Focus/ISO/Speed changes)
     LaunchedEffect(lensIdx, is1080p, fpsIdx) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
@@ -507,7 +500,6 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    // LIVE Camera2 Focus, EV, ISO & Shutter updates (runs continuously even while recording!)
     LaunchedEffect(camera, speedNorm, isoNorm, evNorm, focusNorm, fpsIdx, activeFilter) {
         val cam = camera ?: return@LaunchedEffect
         val info = Camera2CameraInfo.from(cam.cameraInfo)
@@ -528,7 +520,6 @@ fun VwfndrVueCameraApp() {
         } ?: Range(24, 30)
         builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
 
-        // Exposure: Manual ISO/Shutter only when user explicitly pulled Speed or ISO; otherwise Auto AE + live EV!
         val hasManualExposure = (speedNorm != null || isoNorm != null)
         if (hasManualExposure) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
@@ -551,7 +542,6 @@ fun VwfndrVueCameraApp() {
             }
         }
 
-        // Focus: Live manual focus distance while recording when focusNorm != null
         if (focusNorm != null && minFocus > 0f) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, focusNorm!! * minFocus)
@@ -569,7 +559,6 @@ fun VwfndrVueCameraApp() {
         DialTarget.FOCUS -> focusNorm ?: 0.5f
     }
 
-    // Live formatted values shown directly on buttons when slider is pulled
     val speedButtonValue = speedNorm?.let { "1/${(1000 - it * 985).roundToInt()}" } ?: "AUTO"
     val evButtonValue = formatEvFraction(evNorm)
     val isoButtonValue = isoNorm?.let { "${(100 + it * 3100).roundToInt()}" } ?: "AUTO"
@@ -582,7 +571,7 @@ fun VwfndrVueCameraApp() {
             .systemBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (NO DISTRACTIONS)
+            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -606,7 +595,6 @@ fun VwfndrVueCameraApp() {
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize()
                 )
-                // Slow shutter ghost trail overlay
                 if (activeFilter.isSlowShutter && slowGhostBitmap != null) {
                     Image(
                         bitmap = slowGhostBitmap!!.asImageBitmap(),
@@ -624,7 +612,6 @@ fun VwfndrVueCameraApp() {
                     )
                 }
 
-                // Bottom-center pill grabber (drag up/down to slide button deck up and reveal settings below)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -649,14 +636,20 @@ fun VwfndrVueCameraApp() {
                 )
             }
 
-            // 2. TACTILE MECHANICAL KNURLED DIAL RING AT TOP OF BUTTONS
-            TactileMechanicalDial(
+            // 2. DIRECT-TRACKING RULER SLIDER (LEFT = MIN, RIGHT = MAX, GREEN SLIDER DRAGS DIRECTLY)
+            DirectRulerSlider(
                 activeLabel = activeDialTarget.label,
-                liveReadout = when (activeDialTarget) {
-                    DialTarget.SHUTTER -> speedButtonValue
-                    DialTarget.EV -> evButtonValue
-                    DialTarget.ISO -> isoButtonValue
-                    DialTarget.FOCUS -> focusButtonValue
+                minLabel = when (activeDialTarget) {
+                    DialTarget.SHUTTER -> "1/1000"
+                    DialTarget.EV -> "-2.0"
+                    DialTarget.ISO -> "100"
+                    DialTarget.FOCUS -> "FAR"
+                },
+                maxLabel = when (activeDialTarget) {
+                    DialTarget.SHUTTER -> "1/15"
+                    DialTarget.EV -> "+2.0"
+                    DialTarget.ISO -> "3200"
+                    DialTarget.FOCUS -> "NEAR"
                 },
                 value = activeDialValue,
                 onValueChange = { next ->
@@ -666,7 +659,6 @@ fun VwfndrVueCameraApp() {
                             speedNorm = next
                         }
                         DialTarget.EV -> {
-                            // Pulling EV switches to Auto-AE so EV exposure compensation works live even while recording!
                             if (speedNorm != null || isoNorm != null) {
                                 speedNorm = null
                                 isoNorm = null
@@ -700,14 +692,13 @@ fun VwfndrVueCameraApp() {
                 }
             )
 
-            // 3. TWO ROWS OF BUTTONS AT BOTTOM (BIGGER TEXT, LIVE VALUES)
+            // 3. TWO ROWS OF BUTTONS AT BOTTOM
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(GridLine),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                // ROW 1: SPEED | EV | ISO | FOCUS (Mapped to Tactile Dial Ring)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -771,14 +762,12 @@ fun VwfndrVueCameraApp() {
                     )
                 }
 
-                // ROW 2: LENS | FILTER | MODE + VUE GALLERY | SHUTTER PILL
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(88.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    // LENS toggle
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "LENS",
@@ -795,7 +784,6 @@ fun VwfndrVueCameraApp() {
                         }
                     )
 
-                    // FILTER toggle (RAW -> B&W -> VIVID -> LEICA -> FUJI -> SLOW)
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "FILTER",
@@ -809,7 +797,6 @@ fun VwfndrVueCameraApp() {
                         }
                     )
 
-                    // MODE + VUE GALLERY/EDITOR stacked tile
                     Column(
                         modifier = Modifier
                             .weight(1.05f)
@@ -861,7 +848,6 @@ fun VwfndrVueCameraApp() {
                         }
                     }
 
-                    // NEON LIME PILL SHUTTER BUTTON
                     Box(
                         modifier = Modifier
                             .weight(1.35f)
@@ -914,7 +900,7 @@ fun VwfndrVueCameraApp() {
                 }
             }
 
-            // 4. INLINE SLIDE-UP DOCK BELOW THE BUTTON ROWS (Matching Tile Aesthetic!)
+            // 4. INLINE SLIDE-UP SETTINGS DOCK
             AnimatedVisibility(
                 visible = isSettingsExpanded && !isRecording,
                 enter = expandVertically(expandFrom = Alignment.Bottom),
@@ -927,14 +913,12 @@ fun VwfndrVueCameraApp() {
                         .padding(top = 1.dp),
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    // Row A: RESOLUTION Tile + SEPARATE FPS Tile + CLIP LENGTH Tile
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(78.dp),
                         horizontalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        // Resolution toggle tile (720P / 1080P)
                         VwfndrGridCell(
                             modifier = Modifier.weight(1f),
                             topLabel = "RESOLUTION",
@@ -946,8 +930,6 @@ fun VwfndrVueCameraApp() {
                                 is1080p = !is1080p
                             }
                         )
-
-                        // Separate FPS toggle tile (5 -> 120 FPS)
                         VwfndrGridCell(
                             modifier = Modifier.weight(1f),
                             topLabel = "FRAME RATE",
@@ -959,8 +941,6 @@ fun VwfndrVueCameraApp() {
                                 fpsIdx = (fpsIdx + 1) % fpsOptions.size
                             }
                         )
-
-                        // Clip Length toggle tile (1s, 2s, 3s, 5s, 8s, 10s, 15s, 30s, FREE)
                         VwfndrGridCell(
                             modifier = Modifier.weight(1f),
                             topLabel = "CLIP LENGTH",
@@ -974,7 +954,6 @@ fun VwfndrVueCameraApp() {
                         )
                     }
 
-                    // Row B: Quick Clip Length Pills (1S, 2S, 3S, 5S, 8S, 10S, 15S, 30S, FREE)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1011,7 +990,6 @@ fun VwfndrVueCameraApp() {
             }
         }
 
-        // VUE VLOG GALLERY + LIVE VIDEO PLAYBACK + DRAG-TO-REORDER EDITOR
         if (showVueEditor) {
             VueVlogEditorScreen(
                 clips = recordedClips,
@@ -1086,117 +1064,134 @@ fun VwfndrGridCell(
 }
 
 /**
- * Tactile Mechanical Knurled Dial Ring:
- * - Physical ridged tick drum with perspective shading on left/right edges
- * - Crisp center index needle + live value badge
- * - Haptic mechanical click on every detent notch
- * - Double-tap resets active parameter to AUTO / AF
+ * Direct-Tracking Ruler Slider:
+ * - Left side = minimum setting (0.0), Right side = maximum setting (1.0)
+ * - Touching anywhere or dragging across the ruler moves the green thumb 1:1 with your finger
+ * - Double-tap resets the active setting back to AUTO / AF
  */
 @Composable
-fun TactileMechanicalDial(
+fun DirectRulerSlider(
     activeLabel: String,
-    liveReadout: String,
+    minLabel: String,
+    maxLabel: String,
     value: Float,
     onValueChange: (Float) -> Unit,
     onDoubleTap: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    val totalNotches = 60
-    var lastNotch by remember { mutableIntStateOf((value * totalNotches).roundToInt()) }
+    val currentOnValueChange by rememberUpdatedState(onValueChange)
+    var lastDetent by remember { mutableIntStateOf((value * 24).roundToInt()) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(48.dp)
+            .height(52.dp)
             .background(Color(0xFF070708))
             .border(0.5.dp, GridLine)
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { onDoubleTap() })
             }
-            .pointerInput(value) {
-                detectHorizontalDragGestures { _, dragAmount ->
-                    val next = (value - dragAmount / 480f).coerceIn(0f, 1f)
-                    val notch = (next * totalNotches).roundToInt()
-                    if (notch != lastNotch) {
-                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        lastNotch = notch
+            .pointerInput(Unit) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val padPx = 20.dp.toPx()
+                    val usableW = (size.width - padPx * 2f).coerceAtLeast(1f)
+
+                    fun updateFromX(x: Float) {
+                        val norm = ((x - padPx) / usableW).coerceIn(0f, 1f)
+                        val detent = (norm * 24).roundToInt()
+                        if (detent != lastDetent) {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            lastDetent = detent
+                        }
+                        currentOnValueChange(norm)
                     }
-                    onValueChange(next)
+
+                    down.consume()
+                    updateFromX(down.position.x)
+
+                    var pointerId = down.id
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == pointerId }
+                            ?: event.changes.firstOrNull()
+                            ?: break
+                        if (!change.pressed) break
+                        pointerId = change.id
+                        change.consume()
+                        updateFromX(change.position.x)
+                    }
                 }
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val centerX = size.width / 2f
-            val halfW = size.width / 2f
-            val spacing = 11.dp.toPx()
-            val offsetNotches = value * totalNotches
+            val padPx = 20.dp.toPx()
+            val trackStart = padPx
+            val trackEnd = size.width - padPx
+            val trackW = (trackEnd - trackStart).coerceAtLeast(1f)
+            val thumbX = trackStart + value.coerceIn(0f, 1f) * trackW
+            val centerY = size.height * 0.62f
 
-            // Subtle metallic drum groove lines top & bottom
-            drawLine(Color(0xFF1C1C20), Offset(0f, 2.dp.toPx()), Offset(size.width, 2.dp.toPx()), 1.dp.toPx())
-            drawLine(Color(0xFF1C1C20), Offset(0f, size.height - 2.dp.toPx()), Offset(size.width, size.height - 2.dp.toPx()), 1.dp.toPx())
-
-            for (i in -30..(totalNotches + 30)) {
-                val x = centerX + (i - offsetNotches) * spacing
-                if (x in 0f..size.width) {
-                    // Perspective falloff towards edges of the physical wheel
-                    val distRatio = (abs(x - centerX) / halfW).coerceIn(0f, 1f)
-                    val alpha = (1f - distRatio * 0.78f).coerceIn(0.15f, 1f)
-                    val isMajor = i % 5 == 0
-                    val tickH = if (isMajor) 22.dp.toPx() else 12.dp.toPx()
-                    val strokeW = if (isMajor) 2.2.dp.toPx() else 1.2.dp.toPx()
-                    val tickColor = if (isMajor) {
-                        Color.White.copy(alpha = alpha)
-                    } else {
-                        Color(0xFF8A8A92).copy(alpha = alpha)
-                    }
-                    drawLine(
-                        color = tickColor,
-                        start = Offset(x, (size.height - tickH) / 2f),
-                        end = Offset(x, (size.height + tickH) / 2f),
-                        strokeWidth = strokeW
-                    )
+            // Ruler scale ticks from left (min) to right (max)
+            val totalTicks = 24
+            for (i in 0..totalTicks) {
+                val tx = trackStart + (i.toFloat() / totalTicks) * trackW
+                val isMajor = i % 6 == 0
+                val isMid = i % 3 == 0
+                val tickH = when {
+                    isMajor -> 16.dp.toPx()
+                    isMid -> 11.dp.toPx()
+                    else -> 7.dp.toPx()
                 }
+                val passed = tx <= thumbX
+                drawLine(
+                    color = if (passed) NeonLime.copy(alpha = 0.75f) else Color(0xFF4A4A52),
+                    start = Offset(tx, centerY - tickH / 2f),
+                    end = Offset(tx, centerY + tickH / 2f),
+                    strokeWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx()
+                )
             }
 
-            // Center fixed index needle
+            // Active fill bar up to green slider
             drawLine(
                 color = NeonLime,
-                start = Offset(centerX, 3.dp.toPx()),
-                end = Offset(centerX, size.height - 3.dp.toPx()),
+                start = Offset(trackStart, centerY),
+                end = Offset(thumbX, centerY),
                 strokeWidth = 2.5.dp.toPx()
+            )
+
+            // Green slider thumb (pill + center hairline)
+            val thumbW = 14.dp.toPx()
+            val thumbH = 26.dp.toPx()
+            drawRoundRect(
+                color = NeonLime,
+                topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
+                size = androidx.compose.ui.geometry.Size(thumbW, thumbH),
+                cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx(), 4.dp.toPx())
+            )
+            drawLine(
+                color = Color.Black,
+                start = Offset(thumbX, centerY - 7.dp.toPx()),
+                end = Offset(thumbX, centerY + 7.dp.toPx()),
+                strokeWidth = 1.8.dp.toPx()
             )
         }
 
-        // Left parameter tag & Right live value readout pill
-        Text(
-            text = activeLabel,
-            color = NeonLime,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
+        // Top-left min label, top-center active parameter label, top-right max label
+        Row(
             modifier = Modifier
-                .align(Alignment.CenterStart)
-                .background(Color(0xCC000000), RoundedCornerShape(4.dp))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
-        Text(
-            text = liveReadout,
-            color = TextBright,
-            fontSize = 12.sp,
-            fontWeight = FontWeight.Bold,
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .background(Color(0xCC000000), RoundedCornerShape(4.dp))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        )
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(text = minLabel, color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+            Text(text = activeLabel, color = NeonLime, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(text = maxLabel, color = TextDim, fontSize = 9.sp, fontWeight = FontWeight.Bold)
+        }
     }
 }
 
-/**
- * VUE Vlog Gallery & Storyboard Editor:
- * - Real VideoView playback of selected clip (tap preview to play/pause)
- * - Drag thumbnails horizontally to reorder clips smoothly
- * - Per-clip filter bar (RAW, B&W, VIVID, LEICA, FUJI, SLOW) + Delete + Export MP4
- */
 @Composable
 fun VueVlogEditorScreen(
     clips: List<RecordedClip>,
@@ -1217,7 +1212,6 @@ fun VueVlogEditorScreen(
     val activeClip = clips.getOrNull(safeIdx)
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
 
-    // Drag-to-reorder state
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
 
@@ -1230,7 +1224,6 @@ fun VueVlogEditorScreen(
             .fillMaxSize()
             .background(BgBlack)
     ) {
-        // VUE Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1268,7 +1261,6 @@ fun VueVlogEditorScreen(
             }
         }
 
-        // VUE Video Playback Stage
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -1342,7 +1334,6 @@ fun VueVlogEditorScreen(
         }
 
         if (activeClip != null) {
-            // Per-Clip Filter Selector Strip
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1371,7 +1362,6 @@ fun VueVlogEditorScreen(
                 }
             }
 
-            // Draggable Storyboard Filmstrip + Delete Bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
