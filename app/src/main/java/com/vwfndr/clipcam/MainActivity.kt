@@ -17,6 +17,7 @@ import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -40,11 +41,15 @@ import androidx.camera.video.Recording
 import androidx.camera.video.VideoCapture
 import androidx.camera.video.VideoRecordEvent
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -66,6 +71,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontFamily
@@ -108,36 +114,48 @@ enum class DialTarget(val label: String) {
     FOCUS("FOCUS")
 }
 
-enum class FilmFilter(val label: String, val overlay: Color, val matrix4x4: FloatArray) {
-    NONE("RAW", Color.Transparent, floatArrayOf(
+// Clean curated filters: RAW, B&W, VIVID, LEICA, FUJI, and SLOW SHUTTER (Instagram-style step-print trail)
+enum class FilmFilter(
+    val label: String,
+    val overlay: Color,
+    val isSlowShutter: Boolean,
+    val matrix4x4: FloatArray
+) {
+    RAW("RAW", Color.Transparent, false, floatArrayOf(
         1f, 0f, 0f, 0f,
         0f, 1f, 0f, 0f,
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
-    MONO("B&W", Color(0x48777777), floatArrayOf(
-        0.33f, 0.33f, 0.33f, 0f,
+    BW("B&W", Color(0x526E6E72), false, floatArrayOf(
+        0.30f, 0.30f, 0.30f, 0f,
         0.59f, 0.59f, 0.59f, 0f,
         0.11f, 0.11f, 0.11f, 0f,
-        0f,    0f,    0f,    1f
+       -0.02f,-0.02f,-0.02f, 1f
     )),
-    KODAK("KODAK", Color(0x26FFB347), floatArrayOf(
-        1.14f, 0.02f, -0.05f, 0f,
-        0.04f, 1.05f,  0.02f, 0f,
-       -0.04f, 0.00f,  0.88f, 0f,
-        0.03f, 0.015f,-0.015f, 1f
+    VIVID("VIVID", Color(0x18FF6D00), false, floatArrayOf(
+        1.24f,-0.06f,-0.06f, 0f,
+       -0.06f, 1.22f,-0.06f, 0f,
+       -0.06f,-0.06f, 1.26f, 0f,
+        0.01f, 0.01f, 0.01f, 1f
     )),
-    S16("S16", Color(0x22D8A25E), floatArrayOf(
-        1.08f, 0.04f, 0.02f, 0f,
-        0.08f, 1.02f, 0.08f, 0f,
-        0.02f, 0.04f, 0.94f, 0f,
-        0.02f, 0.015f,0.04f, 1f
+    LEICA("LEICA", Color(0x1E2E2B26), false, floatArrayOf(
+        1.14f, 0.02f,-0.04f, 0f,
+        0.02f, 1.04f, 0.00f, 0f,
+       -0.05f, 0.01f, 0.90f, 0f,
+       -0.02f,-0.02f,-0.02f, 1f
     )),
-    TEAL("TEAL", Color(0x2626A69A), floatArrayOf(
-        0.92f, 0.02f, 0.08f, 0f,
-        0.00f, 1.04f, 0.12f, 0f,
-        0.08f, 0.06f, 1.16f, 0f,
-       -0.015f,0.01f, 0.04f, 1f
+    FUJI("FUJI", Color(0x1C388E3C), false, floatArrayOf(
+        1.04f, 0.02f, 0.04f, 0f,
+        0.04f, 1.12f, 0.06f, 0f,
+        0.02f, 0.06f, 1.08f, 0f,
+        0.01f, 0.02f, 0.03f, 1f
+    )),
+    SLOW("SLOW", Color(0x16FFFFFF), true, floatArrayOf(
+        1.06f, 0.02f, 0.02f, 0f,
+        0.02f, 1.06f, 0.02f, 0f,
+        0.02f, 0.02f, 1.06f, 0f,
+        0.02f, 0.02f, 0.02f, 1f
     ))
 }
 
@@ -162,13 +180,12 @@ data class RecordedClip(
     val thumbnail: Bitmap?
 )
 
-// VWFNDR Reference Palette: Pure Black Grid + Neon Lime-Yellow Pill Trigger
 private val BgBlack = Color(0xFF000000)
 private val CellSurface = Color(0xFF0A0A0B)
-private val CellSelected = Color(0xFF141417)
-private val GridLine = Color(0xFF232327)
+private val CellSelected = Color(0xFF151519)
+private val GridLine = Color(0xFF242429)
 private val TextBright = Color(0xFFFFFFFF)
-private val TextDim = Color(0xFF5A5A60)
+private val TextDim = Color(0xFF66666E)
 private val NeonLime = Color(0xFFC8E655)
 private val RecRed = Color(0xFFFF3B30)
 
@@ -225,7 +242,8 @@ fun PermissionGate() {
             Text(
                 text = "TAP TO GRANT CAMERA & MIC",
                 color = TextBright,
-                fontFamily = FontFamily.SansSerif,
+                fontSize = 15.sp,
+                fontWeight = FontWeight.Bold,
                 modifier = Modifier.clickable { launcher.launch(permissions) }
             )
         }
@@ -316,27 +334,26 @@ fun VwfndrVueCameraApp() {
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
 
-    // Modes & Filters (Toggle on click)
     var cameraMode by remember { mutableStateOf(CameraMode.AUTO) }
-    var activeFilter by remember { mutableStateOf(FilmFilter.NONE) }
+    var activeFilter by remember { mutableStateOf(FilmFilter.RAW) }
 
-    // Top row mapped to Dial Ring
+    // Top row mapped to Tactile Dial Ring
     var activeDialTarget by remember { mutableStateOf(DialTarget.EV) }
-    var speedNorm by remember { mutableStateOf<Float?>(null) } // null = Auto
-    var evNorm by remember { mutableFloatStateOf(0.5f) }      // 0.0 EV
-    var isoNorm by remember { mutableStateOf<Float?>(null) }   // null = Auto
+    var speedNorm by remember { mutableStateOf<Float?>(null) } // null = AUTO
+    var evNorm by remember { mutableFloatStateOf(0.5f) }      // 0 EV
+    var isoNorm by remember { mutableStateOf<Float?>(null) }   // null = AUTO
     var focusNorm by remember { mutableStateOf<Float?>(null) } // null = AF
 
-    // Slide-up Drawer & Editor State
-    var showSettingsSheet by remember { mutableStateOf(false) }
+    // Bottom Dock Drawer (slides button rows up to reveal settings tiles underneath)
+    var isSettingsExpanded by remember { mutableStateOf(false) }
     var showVueEditor by remember { mutableStateOf(false) }
 
-    // Settings inside slide-up sheet
+    // Settings Tiles (Resolution, Separate FPS, Expanded Clip Duration options)
     var is1080p by remember { mutableStateOf(true) }
-    val fpsOptions = listOf(5, 12, 18, 24, 30, 60, 120)
-    var fpsIdx by remember { mutableIntStateOf(3) } // 24fps
-    val clipDurations = listOf(3, 5, 10, 0) // 3s, 5s, 10s, FREE
-    var clipDurIdx by remember { mutableIntStateOf(0) } // 3s default
+    val fpsOptions = listOf(5, 8, 12, 18, 24, 30, 48, 60, 120)
+    var fpsIdx by remember { mutableIntStateOf(4) } // 24fps
+    val clipDurations = listOf(1, 2, 3, 5, 8, 10, 15, 30, 0) // 0 = FREE
+    var clipDurIdx by remember { mutableIntStateOf(2) } // 3s default
 
     // Recording & Clips
     var camera by remember { mutableStateOf<Camera?>(null) }
@@ -360,12 +377,25 @@ fun VwfndrVueCameraApp() {
         }
     }
 
+    // Slow shutter live preview ghost frame (Instagram slow-shutter trail feel)
+    var slowGhostBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(activeFilter) {
+        if (activeFilter.isSlowShutter) {
+            while (activeFilter.isSlowShutter) {
+                delay(110L)
+                slowGhostBitmap = previewView.bitmap
+            }
+        } else {
+            slowGhostBitmap = null
+        }
+    }
+
     fun startClipRecording(vc: VideoCapture<Recorder>?) {
         val capture = vc ?: return
         val tempFile = File(context.cacheDir, "vue_${System.currentTimeMillis()}.mp4")
         val outputOptions = FileOutputOptions.Builder(tempFile).build()
         val capFilter = activeFilter
-        val capFps = currentFps
+        val capFps = if (activeFilter.isSlowShutter) currentFps.coerceAtMost(8) else currentFps
         val cap1080 = is1080p && !currentLens.isMacro
         val capLens = currentLens.mmLabel
 
@@ -421,7 +451,7 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    // Bind physical camera sensor (including macro/aux)
+    // Bind CameraX sensor (rebinds only when lens, resolution, or FPS changes—NOT during EV/Focus/ISO/Speed changes)
     LaunchedEffect(lensIdx, is1080p, fpsIdx) {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
@@ -477,8 +507,8 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    // Live Camera2 Sensor Controls (works mid-recording)
-    LaunchedEffect(camera, cameraMode, speedNorm, isoNorm, evNorm, focusNorm, fpsIdx) {
+    // LIVE Camera2 Focus, EV, ISO & Shutter updates (runs continuously even while recording!)
+    LaunchedEffect(camera, speedNorm, isoNorm, evNorm, focusNorm, fpsIdx, activeFilter) {
         val cam = camera ?: return@LaunchedEffect
         val info = Camera2CameraInfo.from(cam.cameraInfo)
         val control = Camera2CameraControl.from(cam.cameraControl)
@@ -492,14 +522,15 @@ fun VwfndrVueCameraApp() {
 
         val builder = CaptureRequestOptions.Builder()
 
-        val desiredFps = currentFps.coerceIn(24, 120)
+        val desiredFps = if (activeFilter.isSlowShutter) 24 else currentFps.coerceIn(24, 120)
         val bestRange = availableFpsRanges?.minByOrNull { range ->
             abs(range.upper - desiredFps) + abs(range.lower - desiredFps)
         } ?: Range(24, 30)
         builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
 
-        val manualExp = (cameraMode == CameraMode.PRO) || (speedNorm != null || isoNorm != null)
-        if (manualExp) {
+        // Exposure: Manual ISO/Shutter only when user explicitly pulled Speed or ISO; otherwise Auto AE + live EV!
+        val hasManualExposure = (speedNorm != null || isoNorm != null)
+        if (hasManualExposure) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             val isoVal = isoNorm?.let {
                 (isoRange.lower + it * (isoRange.upper - isoRange.lower)).roundToInt()
@@ -520,6 +551,7 @@ fun VwfndrVueCameraApp() {
             }
         }
 
+        // Focus: Live manual focus distance while recording when focusNorm != null
         if (focusNorm != null && minFocus > 0f) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, focusNorm!! * minFocus)
@@ -531,11 +563,17 @@ fun VwfndrVueCameraApp() {
     }
 
     val activeDialValue = when (activeDialTarget) {
-        DialTarget.SHUTTER -> speedNorm ?: 0.4f
+        DialTarget.SHUTTER -> speedNorm ?: 0.35f
         DialTarget.EV -> evNorm
         DialTarget.ISO -> isoNorm ?: 0.25f
         DialTarget.FOCUS -> focusNorm ?: 0.5f
     }
+
+    // Live formatted values shown directly on buttons when slider is pulled
+    val speedButtonValue = speedNorm?.let { "1/${(1000 - it * 985).roundToInt()}" } ?: "AUTO"
+    val evButtonValue = formatEvFraction(evNorm)
+    val isoButtonValue = isoNorm?.let { "${(100 + it * 3100).roundToInt()}" } ?: "AUTO"
+    val focusButtonValue = focusNorm?.let { "${(it * 100).roundToInt()}%" } ?: "AF"
 
     Box(
         modifier = Modifier
@@ -545,7 +583,6 @@ fun VwfndrVueCameraApp() {
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
             // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (NO DISTRACTIONS)
-            // Swipe up on bottom edge or pull handle opens Settings sheet
             Box(
                 modifier = Modifier
                     .weight(1f)
@@ -555,8 +592,10 @@ fun VwfndrVueCameraApp() {
                         var dy = 0f
                         detectVerticalDragGestures(
                             onDragEnd = {
-                                if (dy < -70f && !isRecording) {
-                                    showSettingsSheet = true
+                                if (dy < -50f && !isRecording) {
+                                    isSettingsExpanded = true
+                                } else if (dy > 50f) {
+                                    isSettingsExpanded = false
                                 }
                                 dy = 0f
                             }
@@ -567,7 +606,17 @@ fun VwfndrVueCameraApp() {
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize()
                 )
-                if (activeFilter != FilmFilter.NONE) {
+                // Slow shutter ghost trail overlay
+                if (activeFilter.isSlowShutter && slowGhostBitmap != null) {
+                    Image(
+                        bitmap = slowGhostBitmap!!.asImageBitmap(),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = 0.42f,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (activeFilter != FilmFilter.RAW) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -575,22 +624,40 @@ fun VwfndrVueCameraApp() {
                     )
                 }
 
-                // Minimalist bottom-center grabber handle (like screenshot) to slide up Settings
+                // Bottom-center pill grabber (drag up/down to slide button deck up and reveal settings below)
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .padding(bottom = 8.dp)
-                        .width(38.dp)
-                        .height(4.dp)
+                        .padding(bottom = 10.dp)
+                        .width(44.dp)
+                        .height(5.dp)
                         .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.75f))
-                        .clickable(enabled = !isRecording) { showSettingsSheet = true }
+                        .background(if (isSettingsExpanded) NeonLime else Color.White.copy(alpha = 0.8f))
+                        .pointerInput(Unit) {
+                            var dy = 0f
+                            detectVerticalDragGestures(
+                                onDragEnd = {
+                                    if (dy < -25f && !isRecording) isSettingsExpanded = true
+                                    else if (dy > 25f) isSettingsExpanded = false
+                                    dy = 0f
+                                }
+                            ) { _, dragAmount -> dy += dragAmount }
+                        }
+                        .clickable(enabled = !isRecording) {
+                            isSettingsExpanded = !isSettingsExpanded
+                        }
                 )
             }
 
-            // 2. DIAL RING AT TOP OF BUTTONS (MAPPED TO SPEED / EV / ISO / FOCUS)
-            VwfndrDialRing(
+            // 2. TACTILE MECHANICAL KNURLED DIAL RING AT TOP OF BUTTONS
+            TactileMechanicalDial(
                 activeLabel = activeDialTarget.label,
+                liveReadout = when (activeDialTarget) {
+                    DialTarget.SHUTTER -> speedButtonValue
+                    DialTarget.EV -> evButtonValue
+                    DialTarget.ISO -> isoButtonValue
+                    DialTarget.FOCUS -> focusButtonValue
+                },
                 value = activeDialValue,
                 onValueChange = { next ->
                     when (activeDialTarget) {
@@ -599,10 +666,11 @@ fun VwfndrVueCameraApp() {
                             speedNorm = next
                         }
                         DialTarget.EV -> {
-                            if (cameraMode == CameraMode.PRO) {
-                                cameraMode = CameraMode.AUTO
+                            // Pulling EV switches to Auto-AE so EV exposure compensation works live even while recording!
+                            if (speedNorm != null || isoNorm != null) {
                                 speedNorm = null
                                 isoNorm = null
+                                if (cameraMode == CameraMode.PRO) cameraMode = CameraMode.AUTO
                             }
                             evNorm = next
                         }
@@ -616,6 +684,7 @@ fun VwfndrVueCameraApp() {
                     }
                 },
                 onDoubleTap = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     when (activeDialTarget) {
                         DialTarget.SHUTTER -> {
                             speedNorm = null
@@ -631,66 +700,85 @@ fun VwfndrVueCameraApp() {
                 }
             )
 
-            // 3. ONLY TWO ROWS OF BUTTONS AT BOTTOM
+            // 3. TWO ROWS OF BUTTONS AT BOTTOM (BIGGER TEXT, LIVE VALUES)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(GridLine),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
-                // ROW 1: SHUTTER (SPEED) | EV | ISO | FOCUS (Mapped to Dial Ring)
+                // ROW 1: SPEED | EV | ISO | FOCUS (Mapped to Tactile Dial Ring)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(82.dp),
+                        .height(86.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    // SPEED
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "SPEED",
-                        mainValue = speedNorm?.let { "${(1000 - it * 985).roundToInt()}" } ?: "15",
+                        mainValue = speedButtonValue,
                         isSelected = activeDialTarget == DialTarget.SHUTTER,
                         isDimmed = speedNorm == null && activeDialTarget != DialTarget.SHUTTER,
-                        onClick = { activeDialTarget = DialTarget.SHUTTER }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeDialTarget = DialTarget.SHUTTER
+                            if (speedNorm == null) {
+                                speedNorm = 0.35f
+                                cameraMode = CameraMode.PRO
+                            }
+                        }
                     )
-                    // EV
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "EV",
-                        mainValue = formatEvFraction(evNorm),
+                        mainValue = evButtonValue,
                         isSelected = activeDialTarget == DialTarget.EV,
                         isDimmed = false,
-                        onClick = { activeDialTarget = DialTarget.EV }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeDialTarget = DialTarget.EV
+                        }
                     )
-                    // ISO
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "ISO",
-                        mainValue = isoNorm?.let { "${(100 + it * 3100).roundToInt()}" } ?: "AUTO",
+                        mainValue = isoButtonValue,
                         isSelected = activeDialTarget == DialTarget.ISO,
                         isDimmed = isoNorm == null && activeDialTarget != DialTarget.ISO,
-                        onClick = { activeDialTarget = DialTarget.ISO }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeDialTarget = DialTarget.ISO
+                            if (isoNorm == null) {
+                                isoNorm = 0.25f
+                                cameraMode = CameraMode.PRO
+                            }
+                        }
                     )
-                    // FOCUS
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "FOCUS",
-                        mainValue = focusNorm?.let { "${(it * 100).roundToInt()}%" } ?: "AF",
+                        mainValue = focusButtonValue,
                         isSelected = activeDialTarget == DialTarget.FOCUS,
                         isDimmed = focusNorm == null && activeDialTarget != DialTarget.FOCUS,
-                        onClick = { activeDialTarget = DialTarget.FOCUS }
+                        onClick = {
+                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            activeDialTarget = DialTarget.FOCUS
+                            if (focusNorm == null) {
+                                focusNorm = 0.5f
+                            }
+                        }
                     )
                 }
 
-                // ROW 2: LENS (Toggle) | FILTER (Toggle) | MODE + VUE GALLERY | SHUTTER PILL
+                // ROW 2: LENS | FILTER | MODE + VUE GALLERY | SHUTTER PILL
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(84.dp),
+                        .height(88.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    // LENS (Click toggles through all detected lenses including MACRO)
+                    // LENS toggle
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "LENS",
@@ -707,12 +795,12 @@ fun VwfndrVueCameraApp() {
                         }
                     )
 
-                    // FILTER (Click toggles through RAW / B&W / KODAK / S16 / TEAL)
+                    // FILTER toggle (RAW -> B&W -> VIVID -> LEICA -> FUJI -> SLOW)
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
                         topLabel = "FILTER",
                         mainValue = activeFilter.label,
-                        isSelected = activeFilter != FilmFilter.NONE,
+                        isSelected = activeFilter != FilmFilter.RAW,
                         isDimmed = false,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -721,15 +809,14 @@ fun VwfndrVueCameraApp() {
                         }
                     )
 
-                    // MODE + SEPARATE VUE GALLERY/EDITOR BUTTON
+                    // MODE + VUE GALLERY/EDITOR stacked tile
                     Column(
                         modifier = Modifier
-                            .weight(1f)
+                            .weight(1.05f)
                             .fillMaxHeight()
                             .background(GridLine),
                         verticalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        // Top half: MODE toggle (AUTO / PRO / CLIP)
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -744,18 +831,16 @@ fun VwfndrVueCameraApp() {
                                         isoNorm = null
                                     }
                                 }
-                                .padding(horizontal = 6.dp),
+                                .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = "MODE ${cameraMode.label}",
+                                text = cameraMode.label,
                                 color = TextBright,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.SansSerif
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
-                        // Bottom half: VUE GALLERY / EDITOR BUTTON
                         Box(
                             modifier = Modifier
                                 .weight(1f)
@@ -764,20 +849,19 @@ fun VwfndrVueCameraApp() {
                                 .clickable(enabled = !isRecording) {
                                     showVueEditor = true
                                 }
-                                .padding(horizontal = 6.dp),
+                                .padding(horizontal = 8.dp),
                             contentAlignment = Alignment.CenterStart
                         ) {
                             Text(
-                                text = "EDIT (${recordedClips.size})",
+                                text = "VUE (${recordedClips.size})",
                                 color = if (recordedClips.isNotEmpty()) NeonLime else TextDim,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFamily = FontFamily.SansSerif
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold
                             )
                         }
                     }
 
-                    // SIGNATURE NEON LIME-YELLOW PILL SHUTTER BUTTON (Like Reference)
+                    // NEON LIME PILL SHUTTER BUTTON
                     Box(
                         modifier = Modifier
                             .weight(1.35f)
@@ -814,14 +898,13 @@ fun VwfndrVueCameraApp() {
                             if (isRecording) {
                                 Box(
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(18.dp)
                                         .background(Color.White, RoundedCornerShape(3.dp))
                                 )
                             } else {
-                                // Crosshair reticle inside Neon Lime pill (matches reference image)
-                                Canvas(modifier = Modifier.size(22.dp)) {
+                                Canvas(modifier = Modifier.size(24.dp)) {
                                     val c = Color.Black
-                                    val sw = 1.6.dp.toPx()
+                                    val sw = 1.8.dp.toPx()
                                     drawLine(c, Offset(0f, size.height / 2f), Offset(size.width, size.height / 2f), sw)
                                     drawLine(c, Offset(size.width / 2f, 0f), Offset(size.width / 2f, size.height), sw)
                                 }
@@ -830,36 +913,111 @@ fun VwfndrVueCameraApp() {
                     }
                 }
             }
+
+            // 4. INLINE SLIDE-UP DOCK BELOW THE BUTTON ROWS (Matching Tile Aesthetic!)
+            AnimatedVisibility(
+                visible = isSettingsExpanded && !isRecording,
+                enter = expandVertically(expandFrom = Alignment.Bottom),
+                exit = shrinkVertically(shrinkTowards = Alignment.Bottom)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(GridLine)
+                        .padding(top = 1.dp),
+                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                ) {
+                    // Row A: RESOLUTION Tile + SEPARATE FPS Tile + CLIP LENGTH Tile
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(78.dp),
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                    ) {
+                        // Resolution toggle tile (720P / 1080P)
+                        VwfndrGridCell(
+                            modifier = Modifier.weight(1f),
+                            topLabel = "RESOLUTION",
+                            mainValue = if (is1080p) "1080P" else "720P",
+                            isSelected = false,
+                            isDimmed = false,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                is1080p = !is1080p
+                            }
+                        )
+
+                        // Separate FPS toggle tile (5 -> 120 FPS)
+                        VwfndrGridCell(
+                            modifier = Modifier.weight(1f),
+                            topLabel = "FRAME RATE",
+                            mainValue = "${currentFps} FPS",
+                            isSelected = false,
+                            isDimmed = false,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                fpsIdx = (fpsIdx + 1) % fpsOptions.size
+                            }
+                        )
+
+                        // Clip Length toggle tile (1s, 2s, 3s, 5s, 8s, 10s, 15s, 30s, FREE)
+                        VwfndrGridCell(
+                            modifier = Modifier.weight(1f),
+                            topLabel = "CLIP LENGTH",
+                            mainValue = if (currentClipSec == 0) "FREE" else "${currentClipSec}S",
+                            isSelected = false,
+                            isDimmed = false,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                clipDurIdx = (clipDurIdx + 1) % clipDurations.size
+                            }
+                        )
+                    }
+
+                    // Row B: Quick Clip Length Pills (1S, 2S, 3S, 5S, 8S, 10S, 15S, 30S, FREE)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(44.dp)
+                            .background(CellSurface)
+                            .padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        clipDurations.forEachIndexed { idx, sec ->
+                            val selected = idx == clipDurIdx
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .padding(vertical = 4.dp)
+                                    .background(if (selected) NeonLime else CellSelected)
+                                    .clickable {
+                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        clipDurIdx = idx
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (sec == 0) "∞" else "${sec}S",
+                                    color = if (selected) Color.Black else TextBright,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
 
-        // SLIDE-UP SETTINGS SHEET (720P / 1080P, SEPARATE FPS 5-120, CLIP TIMER)
-        if (showSettingsSheet) {
-            SlideUpSettingsSheet(
-                is1080p = is1080p,
-                onSelect1080p = { is1080p = it },
-                fpsOptions = fpsOptions,
-                selectedFps = currentFps,
-                onSelectFps = { fps ->
-                    val idx = fpsOptions.indexOf(fps)
-                    if (idx >= 0) fpsIdx = idx
-                },
-                clipDurations = clipDurations,
-                selectedClipSec = currentClipSec,
-                onSelectClipSec = { sec ->
-                    val idx = clipDurations.indexOf(sec)
-                    if (idx >= 0) clipDurIdx = idx
-                },
-                onClose = { showSettingsSheet = false }
-            )
-        }
-
-        // VUE VLOG STYLE GALLERY + TIMELINE EDITOR
+        // VUE VLOG GALLERY + LIVE VIDEO PLAYBACK + DRAG-TO-REORDER EDITOR
         if (showVueEditor) {
             VueVlogEditorScreen(
                 clips = recordedClips,
                 isExporting = isExporting,
                 onReorder = { fromIdx, toIdx ->
-                    if (fromIdx in recordedClips.indices && toIdx in recordedClips.indices) {
+                    if (fromIdx in recordedClips.indices && toIdx in recordedClips.indices && fromIdx != toIdx) {
                         val item = recordedClips.removeAt(fromIdx)
                         recordedClips.add(toIdx, item)
                     }
@@ -912,49 +1070,56 @@ fun VwfndrGridCell(
         Text(
             text = topLabel,
             color = if (isSelected) NeonLime else TextBright,
-            fontSize = 10.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.SansSerif,
             modifier = Modifier.align(Alignment.TopStart)
         )
         Text(
             text = mainValue,
             color = if (isDimmed) TextDim else TextBright,
-            fontSize = 18.sp,
-            fontWeight = FontWeight.Medium,
-            fontFamily = FontFamily.SansSerif,
+            fontSize = 20.sp,
+            fontWeight = FontWeight.SemiBold,
             maxLines = 1,
             modifier = Modifier.align(Alignment.Center)
         )
     }
 }
 
+/**
+ * Tactile Mechanical Knurled Dial Ring:
+ * - Physical ridged tick drum with perspective shading on left/right edges
+ * - Crisp center index needle + live value badge
+ * - Haptic mechanical click on every detent notch
+ * - Double-tap resets active parameter to AUTO / AF
+ */
 @Composable
-fun VwfndrDialRing(
+fun TactileMechanicalDial(
     activeLabel: String,
+    liveReadout: String,
     value: Float,
     onValueChange: (Float) -> Unit,
     onDoubleTap: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
-    var lastTick by remember { mutableIntStateOf((value * 40).toInt()) }
+    val totalNotches = 60
+    var lastNotch by remember { mutableIntStateOf((value * totalNotches).roundToInt()) }
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(38.dp)
-            .background(BgBlack)
+            .height(48.dp)
+            .background(Color(0xFF070708))
             .border(0.5.dp, GridLine)
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = { onDoubleTap() })
             }
             .pointerInput(value) {
                 detectHorizontalDragGestures { _, dragAmount ->
-                    val next = (value - dragAmount / 520f).coerceIn(0f, 1f)
-                    val tick = (next * 40).toInt()
-                    if (tick != lastTick) {
+                    val next = (value - dragAmount / 480f).coerceIn(0f, 1f)
+                    val notch = (next * totalNotches).roundToInt()
+                    if (notch != lastNotch) {
                         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        lastTick = tick
+                        lastNotch = notch
                     }
                     onValueChange(next)
                 }
@@ -962,180 +1127,75 @@ fun VwfndrDialRing(
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val centerX = size.width / 2f
-            val spacing = 14.dp.toPx()
-            val offsetTicks = value * 40f
+            val halfW = size.width / 2f
+            val spacing = 11.dp.toPx()
+            val offsetNotches = value * totalNotches
 
-            for (i in -24..64) {
-                val x = centerX + (i - offsetTicks) * spacing
+            // Subtle metallic drum groove lines top & bottom
+            drawLine(Color(0xFF1C1C20), Offset(0f, 2.dp.toPx()), Offset(size.width, 2.dp.toPx()), 1.dp.toPx())
+            drawLine(Color(0xFF1C1C20), Offset(0f, size.height - 2.dp.toPx()), Offset(size.width, size.height - 2.dp.toPx()), 1.dp.toPx())
+
+            for (i in -30..(totalNotches + 30)) {
+                val x = centerX + (i - offsetNotches) * spacing
                 if (x in 0f..size.width) {
+                    // Perspective falloff towards edges of the physical wheel
+                    val distRatio = (abs(x - centerX) / halfW).coerceIn(0f, 1f)
+                    val alpha = (1f - distRatio * 0.78f).coerceIn(0.15f, 1f)
                     val isMajor = i % 5 == 0
-                    val dotRadius = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
-                    drawCircle(
-                        color = if (isMajor) Color(0xFF9A9AA0) else Color(0xFF3E3E44),
-                        radius = dotRadius,
-                        center = Offset(x, size.height / 2f)
+                    val tickH = if (isMajor) 22.dp.toPx() else 12.dp.toPx()
+                    val strokeW = if (isMajor) 2.2.dp.toPx() else 1.2.dp.toPx()
+                    val tickColor = if (isMajor) {
+                        Color.White.copy(alpha = alpha)
+                    } else {
+                        Color(0xFF8A8A92).copy(alpha = alpha)
+                    }
+                    drawLine(
+                        color = tickColor,
+                        start = Offset(x, (size.height - tickH) / 2f),
+                        end = Offset(x, (size.height + tickH) / 2f),
+                        strokeWidth = strokeW
                     )
                 }
             }
-            // Center vertical needle (matches reference EV dial needle)
+
+            // Center fixed index needle
             drawLine(
                 color = NeonLime,
-                start = Offset(centerX, 6.dp.toPx()),
-                end = Offset(centerX, size.height - 6.dp.toPx()),
-                strokeWidth = 2.dp.toPx()
+                start = Offset(centerX, 3.dp.toPx()),
+                end = Offset(centerX, size.height - 3.dp.toPx()),
+                strokeWidth = 2.5.dp.toPx()
             )
         }
 
+        // Left parameter tag & Right live value readout pill
         Text(
             text = activeLabel,
             color = NeonLime,
-            fontSize = 9.sp,
+            fontSize = 11.sp,
             fontWeight = FontWeight.Bold,
-            fontFamily = FontFamily.Monospace,
             modifier = Modifier
                 .align(Alignment.CenterStart)
-                .padding(start = 10.dp)
+                .background(Color(0xCC000000), RoundedCornerShape(4.dp))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        )
+        Text(
+            text = liveReadout,
+            color = TextBright,
+            fontSize = 12.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .background(Color(0xCC000000), RoundedCornerShape(4.dp))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
         )
     }
 }
 
-@Composable
-fun SlideUpSettingsSheet(
-    is1080p: Boolean,
-    onSelect1080p: (Boolean) -> Unit,
-    fpsOptions: List<Int>,
-    selectedFps: Int,
-    onSelectFps: (Int) -> Unit,
-    clipDurations: List<Int>,
-    selectedClipSec: Int,
-    onSelectClipSec: (Int) -> Unit,
-    onClose: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black.copy(alpha = 0.72f))
-            .clickable { onClose() },
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(CellSurface, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                .border(1.dp, GridLine, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
-                .clickable(enabled = false) {}
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = "CAMERA SETTINGS",
-                    color = TextBright,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp
-                )
-                Text(
-                    text = "DONE",
-                    color = NeonLime,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.clickable { onClose() }
-                )
-            }
-
-            // 1. RESOLUTION (720P / 1080P)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("RESOLUTION", color = TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf(false to "720P HD", true to "1080P FHD").forEach { (isFhd, label) ->
-                        val active = is1080p == isFhd
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) NeonLime else BgBlack)
-                                .border(1.dp, GridLine, RoundedCornerShape(8.dp))
-                                .clickable { onSelect1080p(isFhd) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = label,
-                                color = if (active) Color.Black else TextBright,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 2. SEPARATE FRAME RATE SETTING (5FPS TO 120FPS)
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("FRAME RATE (FPS)", color = TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(fpsOptions) { _, fps ->
-                        val active = fps == selectedFps
-                        Box(
-                            modifier = Modifier
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) NeonLime else BgBlack)
-                                .border(1.dp, GridLine, RoundedCornerShape(8.dp))
-                                .clickable { onSelectFps(fps) }
-                                .padding(horizontal = 14.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "${fps}FPS",
-                                color = if (active) Color.Black else TextBright,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                }
-            }
-
-            // 3. CLIP TIMER DURATION
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("CLIP DURATION", color = TextDim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    clipDurations.forEach { sec ->
-                        val active = sec == selectedClipSec
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(42.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(if (active) NeonLime else BgBlack)
-                                .border(1.dp, GridLine, RoundedCornerShape(8.dp))
-                                .clickable { onSelectClipSec(sec) },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = if (sec == 0) "FREE" else "${sec}S",
-                                color = if (active) Color.Black else TextBright,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
 /**
- * VUE VLOG STYLE GALLERY CUM EDITOR:
- * - Top stage preview of the currently selected clip with live filter tint & total timeline counter
- * - Horizontal thumbnail filmstrip where tapping selects a clip, and < / > buttons reorder shots
- * - Bottom filter bar to restyle individual clips, Delete clip button, and Export stitched MP4
+ * VUE Vlog Gallery & Storyboard Editor:
+ * - Real VideoView playback of selected clip (tap preview to play/pause)
+ * - Drag thumbnails horizontally to reorder clips smoothly
+ * - Per-clip filter bar (RAW, B&W, VIVID, LEICA, FUJI, SLOW) + Delete + Export MP4
  */
 @Composable
 fun VueVlogEditorScreen(
@@ -1147,21 +1207,34 @@ fun VueVlogEditorScreen(
     onClose: () -> Unit,
     onExport: () -> Unit
 ) {
+    val haptics = LocalHapticFeedback.current
+    val density = LocalDensity.current
     var selectedIdx by remember { mutableIntStateOf(0) }
+    var isPlaying by remember { mutableStateOf(true) }
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     val activeClip = clips.getOrNull(safeIdx)
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
+
+    // Drag-to-reorder state
+    var draggedIndex by remember { mutableStateOf<Int?>(null) }
+    var dragOffsetX by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(activeClip?.id) {
+        isPlaying = true
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(BgBlack)
     ) {
-        // VUE Top Bar
+        // VUE Top Header
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(48.dp)
+                .height(50.dp)
                 .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
@@ -1170,79 +1243,106 @@ fun VueVlogEditorScreen(
                 text = "← CAM",
                 color = TextBright,
                 fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
+                fontSize = 14.sp,
                 modifier = Modifier.clickable(enabled = !isExporting) { onClose() }
             )
             Text(
-                text = "${clips.size} SHOTS • ${String.format(Locale.US, "%.1fS", totalDuration)}",
+                text = "${clips.size} CLIPS • ${String.format(Locale.US, "%.1fS", totalDuration)}",
                 color = TextDim,
                 fontWeight = FontWeight.Bold,
-                fontSize = 12.sp
+                fontSize = 13.sp
             )
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
                     .background(if (clips.isNotEmpty() && !isExporting) NeonLime else CellSurface)
                     .clickable(enabled = clips.isNotEmpty() && !isExporting) { onExport() }
-                    .padding(horizontal = 14.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 7.dp)
             ) {
                 Text(
                     text = if (isExporting) "SAVING..." else "EXPORT",
                     color = if (clips.isNotEmpty() && !isExporting) Color.Black else TextDim,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-            }
-        }
-
-        // VUE Center Clip Stage Preview
-        Box(
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(CellSurface),
-            contentAlignment = Alignment.Center
-        ) {
-            if (activeClip != null) {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    if (activeClip.thumbnail != null) {
-                        Image(
-                            bitmap = activeClip.thumbnail.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    if (activeClip.filter != FilmFilter.NONE) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(activeClip.filter.overlay)
-                        )
-                    }
-                    Text(
-                        text = "SHOT ${safeIdx + 1} • ${activeClip.lensLabel} • ${activeClip.targetFps}FPS • ${String.format(Locale.US, "%.1fs", activeClip.durationSec)}",
-                        color = TextBright,
-                        fontSize = 11.sp,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(10.dp)
-                            .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
-                }
-            } else {
-                Text(
-                    text = "NO CLIPS RECORDED YET\nSHOOT CLIPS TO EDIT & STITCH",
-                    color = TextDim,
-                    textAlign = TextAlign.Center,
                     fontSize = 13.sp
                 )
             }
         }
 
+        // VUE Video Playback Stage
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .background(CellSurface)
+                .clickable(enabled = activeClip != null) {
+                    val vv = videoViewRef ?: return@clickable
+                    if (vv.isPlaying) {
+                        vv.pause()
+                        isPlaying = false
+                    } else {
+                        vv.start()
+                        isPlaying = true
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            if (activeClip != null) {
+                key(activeClip.id) {
+                    AndroidView(
+                        factory = { ctx ->
+                            VideoView(ctx).apply {
+                                setVideoURI(Uri.fromFile(activeClip.file))
+                                setOnPreparedListener { mp ->
+                                    mp.isLooping = true
+                                    start()
+                                }
+                                videoViewRef = this
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if (activeClip.filter != FilmFilter.RAW) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(activeClip.filter.overlay)
+                    )
+                }
+                if (!isPlaying) {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(Color.Black.copy(alpha = 0.65f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text("▶", color = NeonLime, fontSize = 20.sp)
+                    }
+                }
+                Text(
+                    text = "CLIP ${safeIdx + 1} • ${activeClip.lensLabel} • ${activeClip.targetFps}FPS • ${String.format(Locale.US, "%.1fs", activeClip.durationSec)}",
+                    color = TextBright,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(10.dp)
+                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                )
+            } else {
+                Text(
+                    text = "NO CLIPS YET\nSHOOT CLIPS TO PLAYBACK & STITCH",
+                    color = TextDim,
+                    textAlign = TextAlign.Center,
+                    fontSize = 14.sp
+                )
+            }
+        }
+
         if (activeClip != null) {
-            // Per-Clip Filter Selector Strip (VUE Style)
+            // Per-Clip Filter Selector Strip
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1259,19 +1359,19 @@ fun VueVlogEditorScreen(
                             .clickable(enabled = !isExporting) {
                                 onChangeClipFilter(safeIdx, filter)
                             }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
                     ) {
                         Text(
                             text = filter.label,
                             color = if (isSelected) Color.Black else TextBright,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp
+                            fontSize = 12.sp
                         )
                     }
                 }
             }
 
-            // VUE Horizontal Storyboard Filmstrip + Reorder / Delete Controls
+            // Draggable Storyboard Filmstrip + Delete Bar
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1279,20 +1379,85 @@ fun VueVlogEditorScreen(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "DRAG THUMBNAILS TO REORDER",
+                        color = TextDim,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "DELETE CLIP",
+                        color = RecRed,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .background(Color(0xFF2A1212), RoundedCornerShape(4.dp))
+                            .clickable(enabled = !isExporting) {
+                                onDeleteClip(safeIdx)
+                                selectedIdx = (safeIdx - 1).coerceAtLeast(0)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    )
+                }
+
+                val itemWidthPx = with(density) { 78.dp.toPx() }
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     itemsIndexed(clips, key = { _, c -> c.id }) { idx, clip ->
                         val selected = idx == safeIdx
+                        val isBeingDragged = draggedIndex == idx
                         Box(
                             modifier = Modifier
-                                .width(68.dp)
-                                .height(86.dp)
+                                .width(72.dp)
+                                .height(90.dp)
+                                .offset(x = if (isBeingDragged) with(density) { dragOffsetX.toDp() } else 0.dp)
                                 .clip(RoundedCornerShape(6.dp))
                                 .border(
-                                    width = if (selected) 2.dp else 1.dp,
-                                    color = if (selected) NeonLime else GridLine,
+                                    width = if (selected || isBeingDragged) 2.dp else 1.dp,
+                                    color = if (isBeingDragged) Color.White else if (selected) NeonLime else GridLine,
                                     shape = RoundedCornerShape(6.dp)
                                 )
                                 .background(BgBlack)
+                                .pointerInput(clips.size) {
+                                    detectDragGestures(
+                                        onDragStart = {
+                                            draggedIndex = idx
+                                            selectedIdx = idx
+                                            dragOffsetX = 0f
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            dragOffsetX += dragAmount.x
+                                            val curIdx = draggedIndex ?: return@detectDragGestures
+                                            if (dragOffsetX > itemWidthPx * 0.65f && curIdx < clips.lastIndex) {
+                                                onReorder(curIdx, curIdx + 1)
+                                                draggedIndex = curIdx + 1
+                                                selectedIdx = curIdx + 1
+                                                dragOffsetX = 0f
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            } else if (dragOffsetX < -itemWidthPx * 0.65f && curIdx > 0) {
+                                                onReorder(curIdx, curIdx - 1)
+                                                draggedIndex = curIdx - 1
+                                                selectedIdx = curIdx - 1
+                                                dragOffsetX = 0f
+                                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                        },
+                                        onDragEnd = {
+                                            draggedIndex = null
+                                            dragOffsetX = 0f
+                                        },
+                                        onDragCancel = {
+                                            draggedIndex = null
+                                            dragOffsetX = 0f
+                                        }
+                                    )
+                                }
                                 .clickable { selectedIdx = idx }
                         ) {
                             if (clip.thumbnail != null) {
@@ -1307,84 +1472,22 @@ fun VueVlogEditorScreen(
                                 text = "${idx + 1}",
                                 color = Color.Black,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 10.sp,
+                                fontSize = 11.sp,
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .background(if (selected) NeonLime else Color.White.copy(alpha = 0.8f))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .background(if (selected) NeonLime else Color.White.copy(alpha = 0.85f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
                             )
                             Text(
                                 text = String.format(Locale.US, "%.1fs", clip.durationSec),
                                 color = TextBright,
-                                fontSize = 9.sp,
+                                fontSize = 10.sp,
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .background(Color.Black.copy(alpha = 0.7f))
+                                    .background(Color.Black.copy(alpha = 0.75f))
                                     .padding(horizontal = 4.dp, vertical = 1.dp)
                             )
                         }
-                    }
-                }
-
-                // Storyboard Reorder (< / >) & Delete Shot Bar
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(BgBlack)
-                                .clickable(enabled = safeIdx > 0 && !isExporting) {
-                                    onReorder(safeIdx, safeIdx - 1)
-                                    selectedIdx = safeIdx - 1
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "← MOVE LEFT",
-                                color = if (safeIdx > 0) TextBright else TextDim,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(BgBlack)
-                                .clickable(enabled = safeIdx < clips.lastIndex && !isExporting) {
-                                    onReorder(safeIdx, safeIdx + 1)
-                                    selectedIdx = safeIdx + 1
-                                }
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Text(
-                                text = "MOVE RIGHT →",
-                                color = if (safeIdx < clips.lastIndex) TextBright else TextDim,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(Color(0xFF2A1212))
-                            .clickable(enabled = !isExporting) {
-                                onDeleteClip(safeIdx)
-                                selectedIdx = (safeIdx - 1).coerceAtLeast(0)
-                            }
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = "DELETE",
-                            color = RecRed,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
                     }
                 }
             }
@@ -1436,11 +1539,13 @@ fun exportStitchedClips(
 
     val editedItems = clips.map { clip ->
         val effects = mutableListOf<Effect>()
-        if (clip.filter != FilmFilter.NONE) {
+        if (clip.filter != FilmFilter.RAW) {
             val m = clip.filter.matrix4x4
             effects.add(RgbMatrix { _, _ -> m })
         }
-        if (clip.targetFps < 24) {
+        if (clip.filter.isSlowShutter) {
+            effects.add(FrameDropEffect.createDefaultFrameDropEffect(6f))
+        } else if (clip.targetFps < 24) {
             effects.add(FrameDropEffect.createDefaultFrameDropEffect(clip.targetFps.toFloat()))
         }
         effects.add(
