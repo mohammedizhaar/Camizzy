@@ -1015,29 +1015,7 @@ fun VwfndrVueCameraApp() {
                     }
                 }
 
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = 10.dp)
-                        .width(44.dp)
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(if (isSettingsExpanded) NeonLime else Color.White.copy(alpha = 0.8f))
-                        .pointerInput(isRecording) {
-                            var dy = 0f
-                            detectVerticalDragGestures(
-                                onDragEnd = {
-                                    if (dy < -115f && !isRecording) { showSettingsPage = true; isSettingsExpanded = false }
-                                    else if (dy < -25f && !isRecording) isSettingsExpanded = true
-                                    else if (dy > 25f) isSettingsExpanded = false
-                                    dy = 0f
-                                }
-                            ) { _, dragAmount -> dy += dragAmount }
-                        }
-                        .clickable(enabled = !isRecording) {
-                            isSettingsExpanded = !isSettingsExpanded
-                        }
-                )
+
             }
 
             // 2. DIRECT-TRACKING RULER SLIDER
@@ -1268,7 +1246,7 @@ fun VwfndrVueCameraApp() {
                 }
             }
 
-            // ROW 3 (SLIDE-UP SETTINGS DOCK): RESOLUTION | FRAME RATE | CLIP LENGTH
+            // ROW 3: RESOLUTION | FRAME RATE | CLIP LENGTH | FLASH
             AnimatedVisibility(
                 visible = isSettingsExpanded && !isRecording,
                 enter = expandVertically(expandFrom = Alignment.Bottom),
@@ -1289,10 +1267,7 @@ fun VwfndrVueCameraApp() {
                         isSelected = false,
                         isDimmed = false,
                         rotateText = isLandscapeShooting,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            is1080p = !is1080p
-                        }
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); is1080p = !is1080p }
                     )
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
@@ -1301,10 +1276,7 @@ fun VwfndrVueCameraApp() {
                         isSelected = false,
                         isDimmed = false,
                         rotateText = isLandscapeShooting,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            fpsIdx = (fpsIdx + 1) % fpsOptions.size
-                        }
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); fpsIdx = (fpsIdx + 1) % fpsOptions.size }
                     )
                     VwfndrGridCell(
                         modifier = Modifier.weight(1f),
@@ -1313,10 +1285,17 @@ fun VwfndrVueCameraApp() {
                         isSelected = activeDialTarget == DialTarget.CLIP,
                         isDimmed = false,
                         rotateText = isLandscapeShooting,
-                        onClick = {
-                            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeDialTarget = DialTarget.CLIP
-                        }
+                        onClick = { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); activeDialTarget = DialTarget.CLIP }
+                    )
+                    val hasFlash = camera?.cameraInfo?.hasFlashUnit() == true
+                    VwfndrGridCell(
+                        modifier = Modifier.weight(1f),
+                        topLabel = "FLASH",
+                        mainValue = if (!hasFlash) "N/A" else if (flashEnabled) "ON" else "OFF",
+                        isSelected = flashEnabled && hasFlash,
+                        isDimmed = !hasFlash,
+                        rotateText = isLandscapeShooting,
+                        onClick = { if (hasFlash) { haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove); flashEnabled = !flashEnabled } }
                     )
                 }
             }
