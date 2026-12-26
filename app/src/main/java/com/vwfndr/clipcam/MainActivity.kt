@@ -1768,7 +1768,7 @@ fun VueVlogEditorScreen(
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(activeClip?.id, activeClip?.trimStartMs, activeClip?.trimEndMs) {
+    LaunchedEffect(activeClip?.id) {
         isPlaying = true
         playbackPositionMs = activeClip?.trimStartMs ?: 0L
         activeClip?.let { videoViewRef?.seekTo(it.trimStartMs.toInt()) }
