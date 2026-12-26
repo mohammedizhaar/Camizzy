@@ -1300,12 +1300,32 @@ fun VwfndrVueCameraApp() {
                                         else -> NeonLime
                                     }
                                 )
+                                // Horizontal swipes change capture mode. A tap alone
+                                // starts/stops video or captures a still.
+                                .pointerInput(isRecording, isExporting, isCapturingPhoto) {
+                                    var dragDistance = 0f
+                                    detectHorizontalDragGestures(
+                                        onHorizontalDrag = { change, amount ->
+                                            dragDistance += amount
+                                            change.consume()
+                                        },
+                                        onDragEnd = {
+                                            if (!isRecording && !isExporting && !isCapturingPhoto &&
+                                                kotlin.math.abs(dragDistance) > 48.dp.toPx()
+                                            ) {
+                                                isPhotoMode = dragDistance < 0f
+                                            }
+                                            dragDistance = 0f
+                                        },
+                                        onDragCancel = { dragDistance = 0f }
+                                    )
+                                }
                                 .pointerInput(isPhotoMode, isRecording, isExporting, isCapturingPhoto) {
                                     detectTapGestures(onTap = {
                                         if (!isExporting && !isCapturingPhoto) {
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                             if (isPhotoMode) {
-                                                captureStillPhoto()
+                                                if (!isRecording) captureStillPhoto()
                                             } else if (isRecording) {
                                                 resumeAfterLensSwitch = false
                                                 stopClipRecording()
@@ -1488,12 +1508,12 @@ fun VwfndrGridCell(
         modifier = modifier
             .fillMaxHeight()
             .background(if (isSelected) CellSelected else CellSurface)
-            .pointerInput(onClick, onDoubleClick) {
-                detectTapGestures(
-                    onTap = { onClick() },
-                    onDoubleTap = { onDoubleClick?.invoke() }
-                )
-            }
+            // Standard Compose click handling is more reliable for these
+            // compact cells than a standalone pointer detector.
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = { onDoubleClick?.invoke() }
+            )
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         if (rotateText) {
