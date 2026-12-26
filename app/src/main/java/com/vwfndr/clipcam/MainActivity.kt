@@ -1388,6 +1388,7 @@ fun CameraSettingsPage(
     onFps: (Int) -> Unit,
     currentClipSec: Int,
     clipDurations: List<Int>,
+    onClipDuration: (Int) -> Unit,
     isPhotoMode: Boolean,
     onPhotoMode: (Boolean) -> Unit,
     orientationLock: String,
