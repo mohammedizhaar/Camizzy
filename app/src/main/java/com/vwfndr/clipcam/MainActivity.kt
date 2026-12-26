@@ -1752,15 +1752,29 @@ fun VueVlogEditorScreen(
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(activeClip?.id) {
+    LaunchedEffect(activeClip?.id, activeClip?.trimStartMs, activeClip?.trimEndMs) {
         isPlaying = true
-        playbackPositionMs = 0L
+        playbackPositionMs = activeClip?.trimStartMs ?: 0L
+        activeClip?.let { videoViewRef?.seekTo(it.trimStartMs.toInt()) }
     }
 
-    LaunchedEffect(activeClip?.id, isPlaying, isSeeking) {
-        while (activeClip != null && isPlaying && !isSeeking) {
-            playbackPositionMs = videoViewRef?.currentPosition?.toLong() ?: playbackPositionMs
-            delay(100L)
+    LaunchedEffect(activeClip?.id, activeClip?.trimStartMs, activeClip?.trimEndMs, isPlaying, isSeeking) {
+        val clip = activeClip
+        if (clip != null) {
+            val durationMs = (clip.durationSec * 1000f).toLong().coerceAtLeast(1L)
+            val startMs = clip.trimStartMs.coerceIn(0L, durationMs - 1L)
+            val endMs = (if (clip.trimEndMs < 0L) durationMs else clip.trimEndMs)
+                .coerceIn(startMs + 1L, durationMs)
+            while (isPlaying && !isSeeking && activeClip?.id == clip.id) {
+                val position = videoViewRef?.currentPosition?.toLong() ?: playbackPositionMs
+                if (position >= endMs || position < startMs) {
+                    videoViewRef?.seekTo(startMs.toInt())
+                    playbackPositionMs = startMs
+                } else {
+                    playbackPositionMs = position
+                }
+                delay(100L)
+            }
         }
     }
 
@@ -1830,7 +1844,8 @@ fun VueVlogEditorScreen(
                             VideoView(ctx).apply {
                                 setVideoURI(Uri.fromFile(activeClip.file))
                                 setOnPreparedListener { mp ->
-                                    mp.isLooping = true
+                                    mp.isLooping = false
+                                    seekTo(activeClip.trimStartMs.toInt())
                                     start()
                                 }
                                 videoViewRef = this
@@ -1911,7 +1926,7 @@ fun VueVlogEditorScreen(
                 modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 14.dp, vertical = 4.dp)
             ) {
                 Slider(
-                    value = playbackPositionMs.coerceIn(0L, clipDurationMs).toFloat(),
+                    value = playbackPositionMs.coerceIn(trimStart, trimEnd).toFloat(),
                     onValueChange = {
                         isSeeking = true
                         playbackPositionMs = it.toLong()
@@ -1921,12 +1936,12 @@ fun VueVlogEditorScreen(
                         videoViewRef?.seekTo(playbackPositionMs.toInt())
                         isSeeking = false
                     },
-                    valueRange = 0f..clipDurationMs.toFloat(),
+                    valueRange = trimStart.toFloat()..trimEnd.toFloat(),
                     enabled = !isExporting
                 )
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(String.format(Locale.US, "%.2fs", playbackPositionMs / 1000f), color = NeonLime, fontSize = 10.sp)
-                    Text(String.format(Locale.US, "%.2fs", clipDurationMs / 1000f), color = TextDim, fontSize = 10.sp)
+                    Text(String.format(Locale.US, "%.2fs", trimEnd / 1000f), color = TextDim, fontSize = 10.sp)
                 }
             }
             LazyRow(
