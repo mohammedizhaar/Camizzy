@@ -1879,6 +1879,23 @@ fun VueVlogEditorScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .background(CellSurface)
+                // Keep the return-to-camera swipe confined to the preview's top-half area.
+                // The lower trim/timeline controls remain free for their own gestures
+                // and for Android's system navigation gestures.
+                .pointerInput(isExporting) {
+                    var horizontalDrag = 0f
+                    detectHorizontalDragGestures(
+                        onHorizontalDrag = { change, amount ->
+                            horizontalDrag += amount
+                            if (horizontalDrag > 12.dp.toPx()) change.consume()
+                        },
+                        onDragEnd = {
+                            if (!isExporting && horizontalDrag > 80.dp.toPx()) onClose()
+                            horizontalDrag = 0f
+                        },
+                        onDragCancel = { horizontalDrag = 0f }
+                    )
+                }
                 .clickable(enabled = activeClip != null) {
                     val vv = videoViewRef ?: return@clickable
                     if (vv.isPlaying) {
@@ -2206,7 +2223,7 @@ private fun ClipTrimEditor(
         modifier = Modifier.fillMaxWidth().background(Color(0xFF050607)).padding(horizontal = 12.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp)) {
             val timelineWidth = maxWidth
             val startFraction = startMs.toFloat() / safeDuration
             val endFraction = endMs.toFloat() / safeDuration
