@@ -1731,10 +1731,10 @@ fun VueVlogEditorScreen(
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     val activeClip = clips.getOrNull(safeIdx)
-    val editorLutEffect = remember(context = LocalContext.current, activeClip?.filter) {
-        val ctx = LocalContext.current
+    val editorContext = LocalContext.current
+    val editorLutEffect = remember(editorContext, activeClip?.filter) {
         if (Build.VERSION.SDK_INT >= 33 && activeClip != null) {
-            LutProcessor.createRenderEffect(ctx, activeClip.filter)
+            LutProcessor.createRenderEffect(editorContext, activeClip.filter)
         } else null
     }
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
