@@ -2059,26 +2059,43 @@ fun VueVlogEditorScreen(
             val trimStart = activeClip.trimStartMs.coerceIn(0L, clipDurationMs - 1L)
             val trimEnd = (if (activeClip.trimEndMs < 0L) clipDurationMs else activeClip.trimEndMs)
                 .coerceIn(trimStart + 1L, clipDurationMs)
-            Column(
-                modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 14.dp, vertical = 4.dp)
-            ) {
-                Slider(
-                    value = playbackPositionMs.coerceIn(trimStart, trimEnd).toFloat(),
-                    onValueChange = {
-                        isSeeking = true
-                        playbackPositionMs = it.toLong()
-                        videoViewRef?.seekTo(playbackPositionMs.toInt())
-                    },
-                    onValueChangeFinished = {
-                        videoViewRef?.seekTo(playbackPositionMs.toInt())
-                        isSeeking = false
-                    },
-                    valueRange = trimStart.toFloat()..trimEnd.toFloat(),
-                    enabled = !isExporting
+            if (showTrimControls) {
+                ClipTrimEditor(
+                    clip = activeClip,
+                    durationMs = clipDurationMs,
+                    initialStartMs = trimStart,
+                    initialEndMs = trimEnd,
+                    enabled = !isExporting,
+                    onCancel = { showTrimControls = false },
+                    onConfirm = { start, end ->
+                        onChangeClipTrim(safeIdx, start, end)
+                        showTrimControls = false
+                        playbackPositionMs = start
+                        videoViewRef?.seekTo(start.toInt())
+                    }
                 )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(String.format(Locale.US, "%.2fs", playbackPositionMs / 1000f), color = NeonLime, fontSize = 10.sp)
-                    Text(String.format(Locale.US, "%.2fs", trimEnd / 1000f), color = TextDim, fontSize = 10.sp)
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 14.dp, vertical = 4.dp)
+                ) {
+                    Slider(
+                        value = playbackPositionMs.coerceIn(trimStart, trimEnd).toFloat(),
+                        onValueChange = {
+                            isSeeking = true
+                            playbackPositionMs = it.toLong()
+                            videoViewRef?.seekTo(playbackPositionMs.toInt())
+                        },
+                        onValueChangeFinished = {
+                            videoViewRef?.seekTo(playbackPositionMs.toInt())
+                            isSeeking = false
+                        },
+                        valueRange = trimStart.toFloat()..trimEnd.toFloat(),
+                        enabled = !isExporting
+                    )
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(String.format(Locale.US, "%.2fs", playbackPositionMs / 1000f), color = NeonLime, fontSize = 10.sp)
+                        Text(String.format(Locale.US, "%.2fs", trimEnd / 1000f), color = TextDim, fontSize = 10.sp)
+                    }
                 }
             }
             // Compact tool row above the clip strip. Only TRIM is active for now.
@@ -2103,20 +2120,6 @@ fun VueVlogEditorScreen(
                     modifier = Modifier.clickable(enabled = activeClip != null && !isExporting) {
                         onDeleteClip(safeIdx); selectedIdx = (safeIdx - 1).coerceAtLeast(0); showTrimControls = false
                     }.padding(horizontal = 5.dp, vertical = 8.dp))
-            }
-            if (showTrimControls && activeClip != null) {
-                Column(modifier = Modifier.fillMaxWidth().background(CellSurface).padding(horizontal = 14.dp, vertical = 5.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                        Text("IN  ${String.format(Locale.US, "%.2fs", trimStart / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                        Text("OUT  ${String.format(Locale.US, "%.2fs", trimEnd / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                    Slider(value = trimStart.toFloat(), onValueChange = { value ->
-                        val nextStart = value.toLong().coerceIn(0L, (trimEnd - 100L).coerceAtLeast(0L)); onChangeClipTrim(safeIdx, nextStart, trimEnd)
-                    }, valueRange = 0f..clipDurationMs.toFloat(), enabled = !isExporting)
-                    Slider(value = trimEnd.toFloat(), onValueChange = { value ->
-                        val nextEnd = value.toLong().coerceIn(trimStart + 100L, clipDurationMs); onChangeClipTrim(safeIdx, trimStart, nextEnd)
-                    }, valueRange = 0f..clipDurationMs.toFloat(), enabled = !isExporting)
-                }
             }
             Column(
                 modifier = Modifier
@@ -2226,6 +2229,99 @@ fun VueVlogEditorScreen(
         }
     }
 }
+}
+
+@Composable
+private fun ClipTrimEditor(
+    clip: RecordedClip,
+    durationMs: Long,
+    initialStartMs: Long,
+    initialEndMs: Long,
+    enabled: Boolean,
+    onCancel: () -> Unit,
+    onConfirm: (Long, Long) -> Unit
+) {
+    var startMs by remember(clip.id, initialStartMs, initialEndMs) { mutableLongStateOf(initialStartMs) }
+    var endMs by remember(clip.id, initialStartMs, initialEndMs) { mutableLongStateOf(initialEndMs) }
+    var activeHandle by remember(clip.id) { mutableIntStateOf(0) }
+    val safeDuration = durationMs.coerceAtLeast(100L)
+
+    Column(
+        modifier = Modifier.fillMaxWidth().background(Color(0xFF050607)).padding(horizontal = 12.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val timelineWidth = maxWidth
+            val startFraction = startMs.toFloat() / safeDuration
+            val endFraction = endMs.toFloat() / safeDuration
+            Column {
+                Row(modifier = Modifier.fillMaxWidth().height(25.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    (0..5).forEach { tick ->
+                        Text("${(safeDuration * tick / 5000L)}s", color = TextDim, fontSize = 9.sp)
+                    }
+                }
+                Box(
+                    modifier = Modifier.fillMaxWidth().height(76.dp).clip(RoundedCornerShape(9.dp))
+                        .background(Color(0xFF101317))
+                        .pointerInput(safeDuration, enabled, startMs, endMs) {
+                            if (enabled) detectDragGestures(
+                                onDragStart = { point ->
+                                    val fraction = (point.x / size.width.toFloat()).coerceIn(0f, 1f)
+                                    activeHandle = if (abs(fraction - startMs.toFloat() / safeDuration) <= abs(fraction - endMs.toFloat() / safeDuration)) 0 else 1
+                                },
+                                onDrag = { change, dragAmount ->
+                                    change.consume()
+                                    val delta = (dragAmount.x / size.width.toFloat() * safeDuration).toLong()
+                                    if (activeHandle == 0) startMs = (startMs + delta).coerceIn(0L, endMs - 100L)
+                                    else endMs = (endMs + delta).coerceIn(startMs + 100L, safeDuration)
+                                }
+                            )
+                        }
+                ) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        repeat(7) {
+                            if (clip.thumbnail != null) {
+                                Image(bitmap = clip.thumbnail.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Crop,
+                                    modifier = Modifier.weight(1f).fillMaxHeight())
+                            } else Box(modifier = Modifier.weight(1f).fillMaxHeight().background(Color(0xFF20252A)))
+                        }
+                    }
+                    Box(modifier = Modifier.fillMaxHeight().width(timelineWidth * (endFraction - startFraction))
+                        .offset(x = timelineWidth * startFraction).border(3.dp, Color.White, RoundedCornerShape(9.dp)))
+                    Box(modifier = Modifier.align(Alignment.CenterStart).offset(x = timelineWidth * startFraction)
+                        .width(7.dp).fillMaxHeight().padding(vertical = 5.dp).background(Color.White, RoundedCornerShape(4.dp)))
+                    Box(modifier = Modifier.align(Alignment.CenterStart).offset(x = timelineWidth * endFraction - 7.dp)
+                        .width(7.dp).fillMaxHeight().padding(vertical = 5.dp).background(Color.White, RoundedCornerShape(4.dp)))
+                    Text(String.format(Locale.US, "%02d:%02d", startMs / 60000L, (startMs / 1000L) % 60L),
+                        color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.TopStart).padding(start = (timelineWidth * startFraction + 12.dp).coerceAtMost(timelineWidth - 54.dp), top = 7.dp)
+                            .background(Color(0xCC26313A), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 3.dp))
+                    Text(String.format(Locale.US, "%02d:%02d", endMs / 60000L, (endMs / 1000L) % 60L),
+                        color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.TopEnd).padding(end = 12.dp, top = 7.dp)
+                            .background(Color(0xCC26313A), RoundedCornerShape(5.dp)).padding(horizontal = 6.dp, vertical = 3.dp))
+                }
+            }
+            Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 17.dp).width(1.dp).height(84.dp).background(Color.White.copy(alpha = 0.7f)))
+            Box(modifier = Modifier.align(Alignment.TopCenter).padding(top = 11.dp).size(13.dp)
+                .background(Color(0xFFBFC4C8), CircleShape).border(1.dp, Color.DarkGray, CircleShape))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("IN  ${String.format(Locale.US, "%.2fs", startMs / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("OUT  ${String.format(Locale.US, "%.2fs", endMs / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text("${String.format(Locale.US, "%.2fs", (endMs - startMs) / 1000f)}", color = NeonLime, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        }
+        Row(modifier = Modifier.fillMaxWidth().padding(top = 2.dp, bottom = 3.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
+            Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF17191C)).border(1.dp, Color(0xFF45494E), CircleShape)
+                .clickable(enabled = enabled) { onCancel() }, contentAlignment = Alignment.Center) {
+                Text("×", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Light)
+            }
+            Box(modifier = Modifier.size(48.dp).clip(CircleShape).background(Color(0xFF303438)).border(1.dp, Color(0xFF777D82), CircleShape)
+                .clickable(enabled = enabled) { onConfirm(startMs, endMs) }, contentAlignment = Alignment.Center) {
+                Text("✓", color = Color.White, fontSize = 25.sp, fontWeight = FontWeight.Medium)
+            }
+        }
+    }
 }
 
 private data class CubeLutData(val size: Int, val rgb: FloatArray)
