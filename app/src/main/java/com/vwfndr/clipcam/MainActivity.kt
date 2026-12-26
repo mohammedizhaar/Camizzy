@@ -1494,7 +1494,7 @@ fun VwfndrVueCameraApp() {
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@ExperimentalFoundationApi
 @Composable
 fun VwfndrGridCell(
     modifier: Modifier = Modifier,
