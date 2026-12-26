@@ -1113,44 +1113,51 @@ fun VwfndrVueCameraApp() {
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        // Keep the gesture handle above the transparent ruler overlay.
-                        .padding(bottom = 38.dp)
-                        .width(44.dp)
-                        .height(5.dp)
-                        .clip(CircleShape)
-                        .background(if (isSettingsExpanded) NeonLime else Color.White.copy(alpha = 0.8f))
-                        .pointerInput(isRecording, isPhotoMode, isWideAspect) {
-                            var dragX = 0f
+                        // A generous invisible hit area keeps the tiny visual handle easy to grab.
+                        .padding(bottom = 27.dp)
+                        .size(width = 76.dp, height = 28.dp)
+                        .pointerInput(isRecording, isSettingsExpanded, showSettingsPage) {
                             var dragY = 0f
                             detectDragGestures(
                                 onDragEnd = {
                                     if (!isRecording) {
                                         when {
-                                            kotlin.math.abs(dragX) > 36.dp.toPx() &&
-                                                kotlin.math.abs(dragX) > kotlin.math.abs(dragY) -> {
-                                                // Restore the original left/right mode slide on the bottom handle.
-                                                isPhotoMode = dragX > 0f
+                                            dragY < -28.dp.toPx() -> {
+                                                if (showSettingsPage) {
+                                                    // Already on settings; another upward drag changes nothing.
+                                                    isSettingsExpanded = true
+                                                } else if (!isSettingsExpanded) {
+                                                    isSettingsExpanded = true
+                                                } else {
+                                                    showSettingsPage = true
+                                                }
                                             }
-                                            dragY < -25.dp.toPx() -> isSettingsExpanded = true
-                                            dragY > 25.dp.toPx() -> isSettingsExpanded = false
+                                            dragY > 28.dp.toPx() -> {
+                                                if (showSettingsPage) {
+                                                    showSettingsPage = false
+                                                }
+                                                isSettingsExpanded = false
+                                            }
                                         }
-                                    } else if (dragY > 25.dp.toPx()) {
-                                        isSettingsExpanded = false
                                     }
-                                    dragX = 0f
                                     dragY = 0f
                                 },
                                 onDrag = { change, amount ->
                                     change.consume()
-                                    dragX += amount.x
                                     dragY += amount.y
                                 }
                             )
-                        }
-                        .clickable(enabled = !isRecording) {
-                            isSettingsExpanded = !isSettingsExpanded
-                        }
-                )
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        Modifier
+                            .width(44.dp)
+                            .height(5.dp)
+                            .clip(CircleShape)
+                            .background(if (isSettingsExpanded) NeonLime else Color.White.copy(alpha = 0.8f))
+                    )
+                }
             }
 
             // 2. DIRECT-TRACKING RULER SLIDER
@@ -1330,15 +1337,46 @@ fun VwfndrVueCameraApp() {
                                         else -> NeonLime
                                     }
                                 )
-                                .clickable(enabled = !isExporting && !isCapturingPhoto) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isPhotoMode) {
-                                        captureStillPhoto()
-                                    } else if (isRecording) {
-                                        resumeAfterLensSwitch = false
-                                        stopClipRecording()
-                                    } else {
-                                        startClipRecording(videoCapture)
+                                .pointerInput(isPhotoMode, isRecording, isExporting, isCapturingPhoto) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        var totalX = 0f
+                                        var totalY = 0f
+                                        var dragged = false
+                                        var pointerId = down.id
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            totalX += change.position.x - change.previousPosition.x
+                                            totalY += change.position.y - change.previousPosition.y
+                                            if (!dragged && (kotlin.math.abs(totalX) > viewConfiguration.touchSlop ||
+                                                kotlin.math.abs(totalY) > viewConfiguration.touchSlop)) {
+                                                dragged = true
+                                            }
+                                            if (dragged) change.consume()
+                                            pointerId = change.id
+                                            if (!change.pressed) break
+                                        }
+                                        if (dragged && !isRecording && !isExporting && !isCapturingPhoto &&
+                                            kotlin.math.abs(totalX) > 40.dp.toPx() &&
+                                            kotlin.math.abs(totalX) > kotlin.math.abs(totalY) * 1.2f
+                                        ) {
+                                            // Left = camcorder, right = camera.
+                                            isPhotoMode = totalX > 0f
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        } else if (!dragged && !isExporting && !isCapturingPhoto) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (isPhotoMode) {
+                                                captureStillPhoto()
+                                            } else if (isRecording) {
+                                                resumeAfterLensSwitch = false
+                                                stopClipRecording()
+                                            } else {
+                                                startClipRecording(videoCapture)
+                                            }
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center
