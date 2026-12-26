@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -30,6 +31,8 @@ import androidx.camera.camera2.interop.ExperimentalCamera2Interop
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraFilter
 import androidx.camera.core.CameraInfo
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -61,6 +64,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.material3.Slider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,6 +73,8 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -95,7 +101,9 @@ import androidx.media3.transformer.Effects
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Transformer
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -115,44 +123,25 @@ enum class DialTarget(val label: String) {
 enum class FilmFilter(
     val label: String,
     val overlay: Color,
-    val isSlowShutter: Boolean,
     val matrix4x4: FloatArray
 ) {
-    RAW("RAW", Color.Transparent, false, floatArrayOf(
+    MONOCHROME("MONOCHROME", Color.Transparent, floatArrayOf(
+        0.299f, 0.587f, 0.114f, 0f,
+        0.299f, 0.587f, 0.114f, 0f,
+        0.299f, 0.587f, 0.114f, 0f,
+        0f, 0f, 0f, 1f
+    )),
+    NATURAL("NATURAL", Color.Transparent, floatArrayOf(
         1f, 0f, 0f, 0f,
         0f, 1f, 0f, 0f,
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
-    BW("B&W", Color(0x526E6E72), false, floatArrayOf(
-        0.30f, 0.30f, 0.30f, 0f,
-        0.59f, 0.59f, 0.59f, 0f,
-        0.11f, 0.11f, 0.11f, 0f,
-       -0.02f,-0.02f,-0.02f, 1f
-    )),
-    VIVID("VIVID", Color(0x18FF6D00), false, floatArrayOf(
-        1.24f,-0.06f,-0.06f, 0f,
-       -0.06f, 1.22f,-0.06f, 0f,
-       -0.06f,-0.06f, 1.26f, 0f,
-        0.01f, 0.01f, 0.01f, 1f
-    )),
-    LEICA("LEICA", Color(0x1E2E2B26), false, floatArrayOf(
-        1.14f, 0.02f,-0.04f, 0f,
-        0.02f, 1.04f, 0.00f, 0f,
-       -0.05f, 0.01f, 0.90f, 0f,
-       -0.02f,-0.02f,-0.02f, 1f
-    )),
-    FUJI("FUJI", Color(0x1C388E3C), false, floatArrayOf(
-        1.04f, 0.02f, 0.04f, 0f,
-        0.04f, 1.12f, 0.06f, 0f,
-        0.02f, 0.06f, 1.08f, 0f,
-        0.01f, 0.02f, 0.03f, 1f
-    )),
-    SLOW("SLOW", Color(0x16FFFFFF), true, floatArrayOf(
-        1.06f, 0.02f, 0.02f, 0f,
-        0.02f, 1.06f, 0.02f, 0f,
-        0.02f, 0.02f, 1.06f, 0f,
-        0.02f, 0.02f, 0.02f, 1f
+    VIVID_FILM("VIVID FILM", Color(0x120F0900), floatArrayOf(
+        1.12f, 0.025f, -0.015f, 0f,
+        0.015f, 1.08f, 0.005f, 0f,
+        -0.025f, 0.015f, 1.04f, 0f,
+        0.012f, 0.008f, -0.008f, 1f
     ))
 }
 
@@ -179,7 +168,9 @@ data class RecordedClip(
     val is1080p: Boolean,
     val lensLabel: String,
     val durationSec: Float,
-    val thumbnail: Bitmap?
+    val thumbnail: Bitmap?,
+    val slowShutter: Boolean = false,
+    val slowShutterStrength: Float = 0.5f
 )
 
 private val BgBlack = Color(0xFF000000)
@@ -190,6 +181,25 @@ private val TextBright = Color(0xFFFFFFFF)
 private val TextDim = Color(0xFF66666E)
 private val NeonLime = Color(0xFFC8E655)
 private val RecRed = Color(0xFFFF3B30)
+
+fun formatShutterTime(nanos: Long): String {
+    val seconds = nanos.coerceAtLeast(1L) / 1_000_000_000.0
+    return if (seconds >= 1.0) "${seconds.roundToInt()}S" else "1/${(1.0 / seconds).roundToInt().coerceAtLeast(1)}"
+}
+
+@OptIn(ExperimentalCamera2Interop::class)
+fun supportedShutterRange(camera: Camera?, photoMode: Boolean): Range<Long>? {
+    val info = camera?.let { Camera2CameraInfo.from(it.cameraInfo) } ?: return null
+    val exposure = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_EXPOSURE_TIME_RANGE) ?: return null
+    val lower = exposure.lower.coerceAtLeast(1L)
+    val upper = if (photoMode) {
+        val maxFrame = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) ?: 30_000_000_000L
+        minOf(exposure.upper, maxFrame, 30_000_000_000L)
+    } else {
+        exposure.upper.coerceAtMost(66_666_666L)
+    }
+    return Range(lower, upper.coerceAtLeast(lower))
+}
 
 fun getDraftsDir(context: Context): File {
     val base = context.getExternalFilesDir(Environment.DIRECTORY_MOVIES) ?: context.filesDir
@@ -210,6 +220,8 @@ fun saveDraftsManifest(context: Context, clips: List<RecordedClip>) {
                 put("is1080p", c.is1080p)
                 put("lensLabel", c.lensLabel)
                 put("durationSec", c.durationSec.toDouble())
+                put("slowShutter", c.slowShutter)
+                put("slowShutterStrength", c.slowShutterStrength.toDouble())
             }
             arr.put(obj)
         }
@@ -233,8 +245,12 @@ fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
                 val file = File(dir, name)
                 if (file.exists() && file.length() > 0L) {
                     val meta = extractClipMetadata(file)
-                    val filterName = obj.optString("filter", FilmFilter.RAW.name)
-                    val filter = FilmFilter.entries.firstOrNull { it.name == filterName } ?: FilmFilter.RAW
+                    val filterName = obj.optString("filter", FilmFilter.NATURAL.name)
+                    val filter = when (filterName) {
+                        "BW" -> FilmFilter.MONOCHROME
+                        "VIVID", "LEICA", "FUJI" -> FilmFilter.VIVID_FILM
+                        else -> FilmFilter.entries.firstOrNull { it.name == filterName } ?: FilmFilter.NATURAL
+                    }
                     result.add(
                         RecordedClip(
                             id = obj.optLong("id", System.nanoTime() + i),
@@ -244,7 +260,9 @@ fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
                             is1080p = obj.optBoolean("is1080p", true),
                             lensLabel = obj.optString("lensLabel", "25MM"),
                             durationSec = obj.optDouble("durationSec", meta.first.toDouble()).toFloat(),
-                            thumbnail = meta.second
+                            thumbnail = meta.second,
+                            slowShutter = obj.optBoolean("slowShutter", false),
+                            slowShutterStrength = obj.optDouble("slowShutterStrength", 0.5).toFloat().coerceIn(0f, 1f)
                         )
                     )
                     seenNames.add(name)
@@ -265,7 +283,7 @@ fun loadDraftsFromDisk(context: Context): List<RecordedClip> {
                 RecordedClip(
                     id = System.nanoTime(),
                     file = f,
-                    filter = FilmFilter.RAW,
+                    filter = FilmFilter.NATURAL,
                     targetFps = 24,
                     is1080p = true,
                     lensLabel = "25MM",
@@ -547,7 +565,9 @@ fun VwfndrVueCameraApp() {
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
 
-    var activeFilter by remember { mutableStateOf(FilmFilter.RAW) }
+    var activeFilter by remember { mutableStateOf(FilmFilter.NATURAL) }
+    var slowShutterEnabled by remember { mutableStateOf(false) }
+    var slowShutterStrength by remember { mutableFloatStateOf(0.5f) }
 
     var activeDialTarget by remember { mutableStateOf(DialTarget.EV) }
     var speedNorm by remember { mutableStateOf<Float?>(null) }
@@ -557,6 +577,9 @@ fun VwfndrVueCameraApp() {
 
     var isSettingsExpanded by remember { mutableStateOf(false) }
     var showVueEditor by remember { mutableStateOf(false) }
+    var showSettingsPage by remember { mutableStateOf(false) }
+    var isPhotoMode by remember { mutableStateOf(false) }
+    var orientationLock by remember { mutableStateOf("AUTO") }
 
     var is1080p by remember { mutableStateOf(true) }
     val fpsOptions = listOf(5, 8, 12, 18, 24, 30, 48, 60, 120)
@@ -566,6 +589,7 @@ fun VwfndrVueCameraApp() {
 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var resumeAfterLensSwitch by remember { mutableStateOf(false) }
@@ -577,6 +601,7 @@ fun VwfndrVueCameraApp() {
         }
     }
     var isExporting by remember { mutableStateOf(false) }
+    var isCapturingPhoto by remember { mutableStateOf(false) }
 
     val currentLens = lensOptions[lensIdx.coerceIn(0, lensOptions.lastIndex)]
     val currentFps = fpsOptions[fpsIdx]
@@ -589,15 +614,19 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    var slowGhostBitmap by remember { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(activeFilter) {
-        if (activeFilter.isSlowShutter) {
-            while (activeFilter.isSlowShutter) {
-                delay(110L)
-                slowGhostBitmap = previewView.bitmap
+    val slowShutterFrames = remember { mutableStateListOf<Bitmap>() }
+    LaunchedEffect(slowShutterEnabled) {
+        slowShutterFrames.forEach { runCatching { it.recycle() } }
+        slowShutterFrames.clear()
+        if (slowShutterEnabled) {
+            while (slowShutterEnabled) {
+                delay(90L)
+                val frame = runCatching { previewView.bitmap?.copy(Bitmap.Config.ARGB_8888, false) }.getOrNull()
+                if (frame != null) {
+                    slowShutterFrames.add(frame)
+                    while (slowShutterFrames.size > 5) slowShutterFrames.removeAt(0).recycle()
+                }
             }
-        } else {
-            slowGhostBitmap = null
         }
     }
 
@@ -606,7 +635,9 @@ fun VwfndrVueCameraApp() {
         val draftFile = File(getDraftsDir(context), "draft_${System.currentTimeMillis()}.mp4")
         val outputOptions = FileOutputOptions.Builder(draftFile).build()
         val capFilter = activeFilter
-        val capFps = if (activeFilter.isSlowShutter) currentFps.coerceAtMost(8) else currentFps
+        val capSlowShutter = slowShutterEnabled
+        val capSlowShutterStrength = slowShutterStrength
+        val capFps = currentFps
         val cap1080 = is1080p && !currentLens.isMacro
         val capLens = currentLens.mmLabel
 
@@ -628,6 +659,8 @@ fun VwfndrVueCameraApp() {
                                 file = draftFile,
                                 filter = capFilter,
                                 targetFps = capFps,
+                                slowShutter = capSlowShutter,
+                                slowShutterStrength = capSlowShutterStrength,
                                 is1080p = cap1080,
                                 lensLabel = capLens,
                                 durationSec = meta.first,
@@ -644,6 +677,42 @@ fun VwfndrVueCameraApp() {
                     }
                 }
             }
+    }
+
+    fun captureStillPhoto() {
+        val capture = imageCapture ?: return
+        if (isCapturingPhoto || isRecording) return
+        isCapturingPhoto = true
+        val name = "VWFNDR_${SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(java.util.Date())}.jpg"
+        val values = ContentValues().apply {
+            put(MediaStore.Images.Media.DISPLAY_NAME, name)
+            put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/VWFNDR")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+        }
+        val output = ImageCapture.OutputFileOptions.Builder(
+            context.contentResolver,
+            MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            values
+        ).build()
+        capture.takePicture(output, ContextCompat.getMainExecutor(context), object : ImageCapture.OnImageSavedCallback {
+            override fun onImageSaved(result: ImageCapture.OutputFileResults) {
+                result.savedUri?.let { uri ->
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        val ready = ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }
+                        context.contentResolver.update(uri, ready, null, null)
+                    }
+                }
+                isCapturingPhoto = false
+                Toast.makeText(context, "Photo saved to Pictures/VWFNDR", Toast.LENGTH_SHORT).show()
+            }
+            override fun onError(exception: ImageCaptureException) {
+                isCapturingPhoto = false
+                Toast.makeText(context, "Photo failed: ${exception.message}", Toast.LENGTH_LONG).show()
+            }
+        })
     }
 
     fun stopClipRecording() {
@@ -682,6 +751,10 @@ fun VwfndrVueCameraApp() {
             .build()
         val vc = VideoCapture.withOutput(recorder)
         videoCapture = vc
+        val stillCapture = ImageCapture.Builder()
+            .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
+            .build()
+        imageCapture = stillCapture
 
         val selector = if (currentLens.useDirectIdFilter && currentLens.cameraId.isNotBlank()) {
             CameraSelector.Builder()
@@ -698,7 +771,7 @@ fun VwfndrVueCameraApp() {
         }
 
         try {
-            val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc)
+            val cam = provider.bindToLifecycle(lifecycleOwner, selector, preview, vc, stillCapture)
             camera = cam
             val minZoom = cam.cameraInfo.zoomState.value?.minZoomRatio ?: 1f
             val maxZoom = cam.cameraInfo.zoomState.value?.maxZoomRatio ?: 4f
@@ -715,7 +788,7 @@ fun VwfndrVueCameraApp() {
         }
     }
 
-    LaunchedEffect(camera, speedNorm, isoNorm, evNorm, focusNorm, fpsIdx, activeFilter) {
+    LaunchedEffect(camera, speedNorm, isoNorm, evNorm, focusNorm, fpsIdx, isPhotoMode) {
         val cam = camera ?: return@LaunchedEffect
         val info = Camera2CameraInfo.from(cam.cameraInfo)
         val control = Camera2CameraControl.from(cam.cameraControl)
@@ -729,9 +802,18 @@ fun VwfndrVueCameraApp() {
 
         val builder = CaptureRequestOptions.Builder()
 
-        val desiredFps = if (activeFilter.isSlowShutter) 24 else currentFps.coerceIn(24, 120)
+        // Request the selected FPS instead of clamping every choice to 24 FPS.
+        // Camera2 only accepts ranges advertised by this specific camera. For
+        // rates outside those ranges, use the closest native range; sub-24 FPS
+        // is additionally applied during final export via FrameDropEffect.
+        val desiredFps = currentFps
         val bestRange = availableFpsRanges?.minByOrNull { range ->
-            abs(range.upper - desiredFps) + abs(range.lower - desiredFps)
+            val distance = when {
+                desiredFps in range.lower..range.upper -> 0
+                desiredFps < range.lower -> range.lower - desiredFps
+                else -> desiredFps - range.upper
+            }
+            distance * 1000 + (range.upper - range.lower)
         } ?: Range(24, 30)
         builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
 
@@ -741,13 +823,25 @@ fun VwfndrVueCameraApp() {
             val isoVal = isoNorm?.let {
                 (isoRange.lower + it * (isoRange.upper - isoRange.lower)).roundToInt()
             } ?: 400
-            val minNs = expRange.lower.coerceAtLeast(1_000_000L)
-            val maxNs = expRange.upper.coerceAtMost(66_666_666L)
-            val expVal = speedNorm?.let {
-                (minNs + it * (maxNs - minNs)).toLong()
+            val minNs = expRange.lower.coerceAtLeast(1L)
+            val maxFrameDuration = info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
+                ?: 30_000_000_000L
+            val photoMaxNs = minOf(expRange.upper, maxFrameDuration, 30_000_000_000L)
+            val maxNs = if (isPhotoMode) photoMaxNs else expRange.upper.coerceAtMost(66_666_666L)
+            val expVal = speedNorm?.let { norm ->
+                // Logarithmic shutter mapping gives useful control from fast speeds to long exposures.
+                val minLog = kotlin.math.ln(minNs.toDouble())
+                val maxLog = kotlin.math.ln(maxNs.coerceAtLeast(minNs).toDouble())
+                kotlin.math.exp(minLog + norm * (maxLog - minLog)).toLong()
             } ?: 16_666_666L
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, isoVal)
-            builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, expVal)
+            builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, expVal.coerceAtMost(maxNs))
+            if (isPhotoMode) {
+                builder.setCaptureRequestOption(
+                    CaptureRequest.SENSOR_FRAME_DURATION,
+                    (expVal + 1_000_000L).coerceAtMost(maxFrameDuration)
+                )
+            }
         } else {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
             val evRange = cam.cameraInfo.exposureState.exposureCompensationRange
@@ -761,7 +855,11 @@ fun VwfndrVueCameraApp() {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
             builder.setCaptureRequestOption(CaptureRequest.LENS_FOCUS_DISTANCE, focusNorm!! * minFocus)
         } else {
-            builder.setCaptureRequestOption(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+            builder.setCaptureRequestOption(
+                CaptureRequest.CONTROL_AF_MODE,
+                if (isPhotoMode) CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                else CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+            )
         }
 
         control.setCaptureRequestOptions(builder.build())
@@ -775,7 +873,13 @@ fun VwfndrVueCameraApp() {
         DialTarget.CLIP -> clipDurIdx.toFloat() / (clipDurations.size - 1).coerceAtLeast(1)
     }
 
-    val speedButtonValue = speedNorm?.let { "1/${(1000 - it * 985).roundToInt()}" } ?: "AUTO"
+    val speedButtonValue = speedNorm?.let { norm ->
+        val activeRange = supportedShutterRange(camera, isPhotoMode)
+        val minNs = activeRange?.lower?.coerceAtLeast(1L) ?: 1_000_000L
+        val maxNs = activeRange?.upper ?: 66_666_666L
+        val exposureNs = kotlin.math.exp(kotlin.math.ln(minNs.toDouble()) + norm * (kotlin.math.ln(maxNs.coerceAtLeast(minNs).toDouble()) - kotlin.math.ln(minNs.toDouble()))).toLong()
+        formatShutterTime(exposureNs)
+    } ?: "AUTO"
     val evButtonValue = formatEvFraction(evNorm)
     val isoButtonValue = isoNorm?.let { "${(100 + it * 3100).roundToInt()}" } ?: "AUTO"
     val focusButtonValue = focusNorm?.let { "${(it * 100).roundToInt()}%" } ?: "AF"
@@ -822,18 +926,35 @@ fun VwfndrVueCameraApp() {
             ) {
                 AndroidView(
                     factory = { previewView },
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().graphicsLayer {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            val m = activeFilter.matrix4x4
+                            val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
+                                m[0], m[1], m[2], m[3], 0f,
+                                m[4], m[5], m[6], m[7], 0f,
+                                m[8], m[9], m[10], m[11], 0f,
+                                m[12], m[13], m[14], m[15], 0f
+                            ))
+                            renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
+                                android.graphics.ColorMatrixColorFilter(androidMatrix)
+                            ).asComposeRenderEffect()
+                        }
+                    }
                 )
-                if (activeFilter.isSlowShutter && slowGhostBitmap != null) {
-                    Image(
-                        bitmap = slowGhostBitmap!!.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
-                        alpha = 0.42f,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                if (slowShutterEnabled && slowShutterFrames.isNotEmpty()) {
+                    // Multi-frame temporal trail: older frames are progressively
+                    // fainter, producing a smooth motion-blend preview.
+                    slowShutterFrames.forEachIndexed { index, frame ->
+                        Image(
+                            bitmap = frame.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = ((0.025f + index * 0.018f) * slowShutterStrength * 2.2f).coerceIn(0.01f, 0.34f),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
-                if (activeFilter != FilmFilter.RAW) {
+                if (activeFilter.overlay != Color.Transparent) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -872,7 +993,8 @@ fun VwfndrVueCameraApp() {
                             var dy = 0f
                             detectVerticalDragGestures(
                                 onDragEnd = {
-                                    if (dy < -25f && !isRecording) isSettingsExpanded = true
+                                    if (dy < -115f && !isRecording) { showSettingsPage = true; isSettingsExpanded = false }
+                                    else if (dy < -25f && !isRecording) isSettingsExpanded = true
                                     else if (dy > 25f) isSettingsExpanded = false
                                     dy = 0f
                                 }
@@ -888,14 +1010,14 @@ fun VwfndrVueCameraApp() {
             DirectRulerSlider(
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
-                    DialTarget.SHUTTER -> "1/1000"
+                    DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
                     DialTarget.EV -> "-2.0"
                     DialTarget.ISO -> "100"
                     DialTarget.FOCUS -> "FAR"
                     DialTarget.CLIP -> "1S"
                 },
                 maxLabel = when (activeDialTarget) {
-                    DialTarget.SHUTTER -> "1/15"
+                    DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.upper?.let { formatShutterTime(it) } ?: "AUTO"
                     DialTarget.EV -> "+2.0"
                     DialTarget.ISO -> "3200"
                     DialTarget.FOCUS -> "NEAR"
@@ -1022,7 +1144,7 @@ fun VwfndrVueCameraApp() {
                         modifier = Modifier.weight(1f),
                         topLabel = "FILTER",
                         mainValue = activeFilter.label,
-                        isSelected = activeFilter != FilmFilter.RAW,
+                        isSelected = activeFilter != FilmFilter.NATURAL,
                         isDimmed = false,
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1041,12 +1163,27 @@ fun VwfndrVueCameraApp() {
                     ) {
                         Box(
                             modifier = Modifier
-                                .fillMaxSize()
+                                .then(if (isPhotoMode) Modifier.size(66.dp) else Modifier.fillMaxSize())
                                 .clip(CircleShape)
                                 .background(if (isRecording) RecRed else NeonLime)
-                                .clickable(enabled = !isExporting) {
+                                .pointerInput(isPhotoMode, isRecording) {
+                                    var dragX = 0f
+                                    detectHorizontalDragGestures(
+                                        onHorizontalDrag = { _, amount -> dragX += amount },
+                                        onDragEnd = {
+                                            if (!isRecording && kotlin.math.abs(dragX) > 42f) {
+                                                isPhotoMode = dragX > 0f
+                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            }
+                                            dragX = 0f
+                                        }
+                                    )
+                                }
+                                .clickable(enabled = !isExporting && !isCapturingPhoto) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isRecording) {
+                                    if (isPhotoMode) {
+                                        captureStillPhoto()
+                                    } else if (isRecording) {
                                         resumeAfterLensSwitch = false
                                         stopClipRecording()
                                     } else {
@@ -1065,11 +1202,9 @@ fun VwfndrVueCameraApp() {
                                 )
                             }
                             if (isRecording) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(18.dp)
-                                        .background(Color.White, RoundedCornerShape(3.dp))
-                                )
+                                Box(modifier = Modifier.size(18.dp).background(Color.White, RoundedCornerShape(3.dp)))
+                            } else if (isPhotoMode) {
+                                Box(modifier = Modifier.size(25.dp).clip(CircleShape).background(Color.White))
                             } else {
                                 Canvas(modifier = Modifier.size(24.dp)) {
                                     val c = Color.Black
@@ -1134,6 +1269,38 @@ fun VwfndrVueCameraApp() {
             }
         }
 
+        if (showSettingsPage) {
+            CameraSettingsPage(
+                is1080p = is1080p,
+                onResolution = { is1080p = it },
+                currentFps = currentFps,
+                fpsOptions = fpsOptions,
+                onFps = { fpsIdx = fpsOptions.indexOf(it).coerceAtLeast(0) },
+                currentClipSec = currentClipSec,
+                clipDurations = clipDurations,
+                onClipDuration = { clipDurIdx = clipDurations.indexOf(it).coerceAtLeast(0) },
+                isPhotoMode = isPhotoMode,
+                onPhotoMode = { isPhotoMode = it },
+                slowShutterEnabled = slowShutterEnabled,
+                onSlowShutter = { slowShutterEnabled = it },
+                slowShutterStrength = slowShutterStrength,
+                onSlowShutterStrength = { slowShutterStrength = it },
+                orientationLock = orientationLock,
+                onOrientationLock = { selected ->
+                    orientationLock = selected
+                    val activity = context as? ComponentActivity
+                    activity?.requestedOrientation = when (selected) {
+                        "PORTRAIT" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        "LANDSCAPE" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    }
+                },
+                onResetExposure = { speedNorm = null; isoNorm = null; focusNorm = null; evNorm = 0.5f },
+                onOpenEditor = { showSettingsPage = false; showVueEditor = true },
+                onClose = { showSettingsPage = false }
+            )
+        }
+
         if (showVueEditor) {
             VueVlogEditorScreen(
                 clips = recordedClips,
@@ -1147,6 +1314,10 @@ fun VwfndrVueCameraApp() {
                 },
                 onChangeClipFilter = { idx, newFilter ->
                     recordedClips[idx] = recordedClips[idx].copy(filter = newFilter)
+                    saveDraftsManifest(context, recordedClips)
+                },
+                onChangeClipSlowShutter = { idx, enabled, strength ->
+                    recordedClips[idx] = recordedClips[idx].copy(slowShutter = enabled, slowShutterStrength = strength.coerceIn(0f, 1f))
                     saveDraftsManifest(context, recordedClips)
                 },
                 onDeleteClip = { idx ->
@@ -1205,6 +1376,87 @@ fun VwfndrGridCell(
             maxLines = 1,
             modifier = Modifier.align(Alignment.Center)
         )
+    }
+}
+
+@Composable
+fun CameraSettingsPage(
+    is1080p: Boolean,
+    onResolution: (Boolean) -> Unit,
+    currentFps: Int,
+    fpsOptions: List<Int>,
+    onFps: (Int) -> Unit,
+    currentClipSec: Int,
+    clipDurations: List<Int>,
+    isPhotoMode: Boolean,
+    onPhotoMode: (Boolean) -> Unit,
+    orientationLock: String,
+    onOrientationLock: (String) -> Unit,
+    slowShutterEnabled: Boolean,
+    onSlowShutter: (Boolean) -> Unit,
+    slowShutterStrength: Float,
+    onSlowShutterStrength: (Float) -> Unit,
+    onResetExposure: () -> Unit,
+    onOpenEditor: () -> Unit,
+    onClose: () -> Unit
+) {
+    Box(Modifier.fillMaxSize().background(BgBlack).systemBarsPadding()) {
+        Column(Modifier.fillMaxSize().padding(22.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("SETTINGS", color = TextBright, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                Text("DONE  ✕", color = NeonLime, fontSize = 12.sp, modifier = Modifier.clickable { onClose() }.padding(8.dp))
+            }
+            Text("CAPTURE MODE", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(false, true).forEach { photo ->
+                    Box(Modifier.weight(1f).clip(RoundedCornerShape(8.dp)).background(if (isPhotoMode == photo) CellSelected else CellSurface).border(1.dp, if (isPhotoMode == photo) NeonLime else GridLine, RoundedCornerShape(8.dp)).clickable { onPhotoMode(photo) }.padding(16.dp), contentAlignment = Alignment.Center) {
+                        Text(if (photo) "PHOTO" else "VIDEO", color = if (isPhotoMode == photo) NeonLime else TextBright, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Text("ORIENTATION LOCK", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("AUTO", "PORTRAIT", "LANDSCAPE").forEach { option ->
+                    Box(
+                        Modifier.weight(1f)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (orientationLock == option) CellSelected else CellSurface)
+                            .border(1.dp, if (orientationLock == option) NeonLime else GridLine, RoundedCornerShape(8.dp))
+                            .clickable { onOrientationLock(option) }
+                            .padding(vertical = 13.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(option, color = if (orientationLock == option) NeonLime else TextBright, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            Text("LOOKS & MOTION", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            SettingsChoiceRow("SLOW SHUTTER BLEND", if (slowShutterEnabled) "ON" else "OFF", "LIVE PREVIEW • EDITOR PREVIEW") { onSlowShutter(!slowShutterEnabled) }
+            Text("BLEND STRENGTH  ${(slowShutterStrength * 100).roundToInt()}%", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Slider(value = slowShutterStrength, onValueChange = onSlowShutterStrength, valueRange = 0f..1f, enabled = slowShutterEnabled)
+            Text("Higher values create a stronger motion trail. This affects the live viewfinder and editor playback preview; export still needs a frame-accumulation video effect.", color = TextDim, fontSize = 10.sp)
+            Text("VIDEO QUALITY", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            SettingsChoiceRow("RESOLUTION", if (is1080p) "1080P" else "720P", "TAP TO CHANGE") { onResolution(!is1080p) }
+            SettingsChoiceRow("FRAME RATE", "$currentFps FPS", "NEXT AVAILABLE • LOW FPS APPLIED ON EXPORT") { onFps(fpsOptions[(fpsOptions.indexOf(currentFps) + 1) % fpsOptions.size]) }
+            Text("Low frame rates (below 24 FPS) are rendered when you export the edited video. The live camera records at the closest frame-rate range supported by the selected lens. 48/60/120 FPS require matching camera hardware support.", color = TextDim, fontSize = 10.sp)
+            SettingsChoiceRow("DEFAULT CLIP LENGTH", if (currentClipSec == 0) "FREE" else "${currentClipSec} SEC", "NEXT AVAILABLE") { onClipDuration(clipDurations[(clipDurations.indexOf(currentClipSec) + 1) % clipDurations.size]) }
+            Text("CAMERA CONTROLS", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            SettingsChoiceRow("EXPOSURE / ISO / FOCUS", "RESET TO AUTO", "CLEAR MANUAL OVERRIDES", onResetExposure)
+            SettingsChoiceRow("DRAFT GALLERY", "OPEN EDITOR", "REVIEW AND EXPORT CLIPS", onOpenEditor)
+            Spacer(Modifier.weight(1f))
+            Text("Long photo exposures are limited by the selected camera sensor's hardware range, up to 30 seconds.", color = TextDim, fontSize = 11.sp)
+        }
+    }
+}
+
+@Composable
+fun SettingsChoiceRow(title: String, value: String, hint: String, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).background(CellSurface).clickable { onClick() }.padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(title, color = TextBright, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+            Text(hint, color = TextDim, fontSize = 9.sp)
+        }
+        Text(value, color = NeonLime, fontSize = 13.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -1333,6 +1585,7 @@ fun VueVlogEditorScreen(
     isExporting: Boolean,
     onReorder: (Int, Int) -> Unit,
     onChangeClipFilter: (Int, FilmFilter) -> Unit,
+    onChangeClipSlowShutter: (Int, Boolean, Float) -> Unit,
     onDeleteClip: (Int) -> Unit,
     onClose: () -> Unit,
     onExport: () -> Unit
@@ -1342,10 +1595,43 @@ fun VueVlogEditorScreen(
     var selectedIdx by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    val editorBlendFrames = remember { mutableStateListOf<Bitmap>() }
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
     val activeClip = clips.getOrNull(safeIdx)
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
+
+    // Sample a few earlier frames from the selected clip and layer them over
+    // VideoView to provide a temporal-blend preview while the clip is playing.
+    LaunchedEffect(activeClip?.id, activeClip?.slowShutter, activeClip?.slowShutterStrength, isPlaying) {
+        editorBlendFrames.forEach { runCatching { it.recycle() } }
+        editorBlendFrames.clear()
+        val clip = activeClip
+        if (clip != null && clip.slowShutter && clip.slowShutterStrength > 0f && isPlaying) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                withContext(Dispatchers.IO) { retriever.setDataSource(clip.file.absolutePath) }
+                while (isPlaying && activeClip?.id == clip.id) {
+                    val positionMs = videoViewRef?.currentPosition?.toLong() ?: 0L
+                    val offsets = listOf(360L, 240L, 120L)
+                    val sampled = withContext(Dispatchers.IO) {
+                        offsets.mapNotNull { offset ->
+                            if (positionMs <= offset) null else runCatching {
+                                retriever.getFrameAtTime((positionMs - offset) * 1000L, MediaMetadataRetriever.OPTION_CLOSEST)?.copy(Bitmap.Config.ARGB_8888, false)
+                            }.getOrNull()
+                        }
+                    }
+                    editorBlendFrames.forEach { runCatching { it.recycle() } }
+                    editorBlendFrames.clear()
+                    editorBlendFrames.addAll(sampled)
+                    delay(140L)
+                }
+            } catch (_: Exception) {
+            } finally {
+                withContext(Dispatchers.IO) { runCatching { retriever.release() } }
+            }
+        }
+    }
 
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
@@ -1429,12 +1715,23 @@ fun VueVlogEditorScreen(
                         modifier = Modifier.fillMaxSize()
                     )
                 }
-                if (activeClip.filter != FilmFilter.RAW) {
+                if (activeClip.filter != FilmFilter.NATURAL) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(activeClip.filter.overlay)
                     )
+                }
+                if (activeClip.slowShutter && activeClip.slowShutterStrength > 0f) {
+                    editorBlendFrames.forEachIndexed { index, frame ->
+                        Image(
+                            bitmap = frame.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = (activeClip.slowShutterStrength * (0.10f + index * 0.055f)).coerceIn(0f, 0.30f),
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
                 if (!isPlaying) {
                     Box(
@@ -1495,6 +1792,25 @@ fun VueVlogEditorScreen(
                         )
                     }
                 }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(CellSurface)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SettingsChoiceRow("SLOW SHUTTER BLEND", if (activeClip.slowShutter) "ON" else "OFF", "EDITOR PLAYBACK PREVIEW") {
+                    onChangeClipSlowShutter(safeIdx, !activeClip.slowShutter, activeClip.slowShutterStrength)
+                }
+                Text("BLEND STRENGTH  ${(activeClip.slowShutterStrength * 100).roundToInt()}%", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Slider(
+                    value = activeClip.slowShutterStrength,
+                    onValueChange = { onChangeClipSlowShutter(safeIdx, activeClip.slowShutter, it) },
+                    valueRange = 0f..1f,
+                    enabled = activeClip.slowShutter && !isExporting
+                )
             }
 
             Column(
@@ -1664,13 +1980,11 @@ fun exportStitchedClips(
 
     val editedItems = clips.map { clip ->
         val effects = mutableListOf<Effect>()
-        if (clip.filter != FilmFilter.RAW) {
+        if (clip.filter != FilmFilter.NATURAL) {
             val m = clip.filter.matrix4x4
             effects.add(RgbMatrix { _, _ -> m })
         }
-        if (clip.filter.isSlowShutter) {
-            effects.add(FrameDropEffect.createDefaultFrameDropEffect(6f))
-        } else if (clip.targetFps < 24) {
+        if (clip.targetFps < 24) {
             effects.add(FrameDropEffect.createDefaultFrameDropEffect(clip.targetFps.toFloat()))
         }
         effects.add(
