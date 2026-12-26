@@ -7,6 +7,9 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.RuntimeShader
+import android.graphics.Shader
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
@@ -98,6 +101,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.FrameDropEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbMatrix
+import androidx.media3.effect.SingleColorLut
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -126,37 +130,27 @@ enum class DialTarget(val label: String) {
 
 enum class FilmFilter(
     val label: String,
+    val lutAssetName: String?,
     val overlay: Color,
     val matrix4x4: FloatArray
 ) {
-    MONOCHROME("MONOCHROME", Color.Transparent, floatArrayOf(
-        0.299f, 0.587f, 0.114f, 0f,
-        0.299f, 0.587f, 0.114f, 0f,
-        0.299f, 0.587f, 0.114f, 0f,
-        0f, 0f, 0f, 1f
+    MONOCHROME("MONO", "mono.cube", Color.Transparent, floatArrayOf(
+        0.299f, 0.587f, 0.114f, 0f, 0.299f, 0.587f, 0.114f, 0f,
+        0.299f, 0.587f, 0.114f, 0f, 0f, 0f, 0f, 1f
     )),
-    NATURAL("NATURAL", Color.Transparent, floatArrayOf(
-        1f, 0f, 0f, 0f,
-        0f, 1f, 0f, 0f,
-        0f, 0f, 1f, 0f,
-        0f, 0f, 0f, 1f
+    NATURAL("NATURAL", null, Color.Transparent, floatArrayOf(
+        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
     )),
-    // Blue-cyan faded Japanese cinema look: lower contrast and red saturation,
-    // cooler greens, lifted blue shadows and a restrained cyan wash.
-    NIHON("NIHON", Color(0x18265F9B), floatArrayOf(
-        0.865f, 0.045f, 0.020f, 0.006f,
-        0.018f, 0.925f, 0.060f, 0.012f,
-        0.028f, 0.095f, 1.105f, 0.045f,
-        0f, 0f, 0f, 1f
+    NIHON("NIHON", "nihon.cube", Color.Transparent, floatArrayOf(
+        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
     )),
-    VIVID_FILM("VIVID FILM", Color(0x120F0900), floatArrayOf(
-        1.12f, 0.025f, -0.015f, 0f,
-        0.015f, 1.08f, 0.005f, 0f,
-        -0.025f, 0.015f, 1.04f, 0f,
-        0.012f, 0.008f, -0.008f, 1f
+    VIVID_FILM("VIVID", "vivid.cube", Color.Transparent, floatArrayOf(
+        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
+    )),
+    FILM("FILM", "film.cube", Color.Transparent, floatArrayOf(
+        1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 0f, 1f
     ))
 }
-
 data class DetectedLens(
     // CameraX binds to a camera ID exposed by CameraManager. For a physical
     // lens inside a logical multi-camera, this is the parent logical camera ID.
@@ -2185,37 +2179,149 @@ fun VueVlogEditorScreen(
     }
 }
 
+
+private data class CubeLutData(val size: Int, val rgb: FloatArray)
+private val cubeLutCache = mutableMapOf<String, CubeLutData>()
+
+private fun loadCubeLut(context: Context, filter: FilmFilter): CubeLutData? {
+    val asset = filter.lutAssetName ?: return null
+    synchronized(cubeLutCache) {
+        cubeLutCache[asset]?.let { return it }
+        return runCatching {
+            var size = 0
+            val values = ArrayList<Float>(33 * 33 * 33 * 3)
+            context.assets.open("luts/$asset").bufferedReader().useLines { lines ->
+                lines.forEach { raw ->
+                    val line = raw.substringBefore('#').trim()
+                    if (line.isEmpty() || line.startsWith("TITLE", true) ||
+                        line.startsWith("DOMAIN_", true)) return@forEach
+                    if (line.startsWith("LUT_3D_SIZE", true)) {
+                        size = line.substringAfter(' ').trim().toInt()
+                    } else {
+                        val parts = line.split(Regex("\\s+"))
+                        if (parts.size == 3) {
+                            values.add(parts[0].toFloat())
+                            values.add(parts[1].toFloat())
+                            values.add(parts[2].toFloat())
+                        }
+                    }
+                }
+            }
+            require(size > 1 && values.size == size * size * size * 3) {
+                "Invalid 3D LUT $asset: size=$size entries=${values.size / 3}"
+            }
+            CubeLutData(size, values.toFloatArray()).also { cubeLutCache[asset] = it }
+        }.getOrNull()
+    }
+}
+
+@OptIn(UnstableApi::class)
+private fun createMedia3Lut(context: Context, filter: FilmFilter): SingleColorLut? {
+    val data = loadCubeLut(context, filter) ?: return null
+    val n = data.size
+    val cube = Array(n) { r ->
+        Array(n) { g ->
+            IntArray(n) { b ->
+                val index = ((b * n + g) * n + r) * 3
+                android.graphics.Color.rgb(
+                    (data.rgb[index].coerceIn(0f, 1f) * 255f).roundToInt(),
+                    (data.rgb[index + 1].coerceIn(0f, 1f) * 255f).roundToInt(),
+                    (data.rgb[index + 2].coerceIn(0f, 1f) * 255f).roundToInt()
+                )
+            }
+        }
+    }
+    return SingleColorLut.createFromCube(cube)
+}
+
+@androidx.annotation.RequiresApi(33)
+private fun createLutRenderEffect(context: Context, filter: FilmFilter): android.graphics.RenderEffect? {
+    val data = loadCubeLut(context, filter) ?: return null
+    val n = data.size
+    val pixels = IntArray(n * n * n)
+    for (r in 0 until n) for (g in 0 until n) for (b in 0 until n) {
+        val index = ((b * n + g) * n + r) * 3
+        pixels[(r * n + g) * n + b] = android.graphics.Color.rgb(
+            (data.rgb[index].coerceIn(0f, 1f) * 255f).roundToInt(),
+            (data.rgb[index + 1].coerceIn(0f, 1f) * 255f).roundToInt(),
+            (data.rgb[index + 2].coerceIn(0f, 1f) * 255f).roundToInt()
+        )
+    }
+    val lutBitmap = Bitmap.createBitmap(pixels, n, n * n, Bitmap.Config.ARGB_8888)
+    val shader = RuntimeShader("""
+        uniform shader input;
+        uniform shader lut;
+        float3 sampleLut(float3 c) {
+            float n = ${n}.0;
+            float3 p = clamp(c, 0.0, 1.0) * (n - 1.0);
+            float3 lo = floor(p);
+            float3 hi = min(lo + 1.0, n - 1.0);
+            float3 f = p - lo;
+            float3 c000 = lut.eval(float2((lo.z + 0.5) / n, (n * lo.x + lo.y + 0.5) / (n * n))).rgb;
+            float3 c001 = lut.eval(float2((hi.z + 0.5) / n, (n * lo.x + lo.y + 0.5) / (n * n))).rgb;
+            float3 c010 = lut.eval(float2((lo.z + 0.5) / n, (n * lo.x + hi.y + 0.5) / (n * n))).rgb;
+            float3 c011 = lut.eval(float2((hi.z + 0.5) / n, (n * lo.x + hi.y + 0.5) / (n * n))).rgb;
+            float3 c100 = lut.eval(float2((lo.z + 0.5) / n, (n * hi.x + lo.y + 0.5) / (n * n))).rgb;
+            float3 c101 = lut.eval(float2((hi.z + 0.5) / n, (n * hi.x + lo.y + 0.5) / (n * n))).rgb;
+            float3 c110 = lut.eval(float2((lo.z + 0.5) / n, (n * hi.x + hi.y + 0.5) / (n * n))).rgb;
+            float3 c111 = lut.eval(float2((hi.z + 0.5) / n, (n * hi.x + hi.y + 0.5) / (n * n))).rgb;
+            float3 z0 = mix(mix(c000, c010, f.y), mix(c100, c110, f.y), f.x);
+            float3 z1 = mix(mix(c001, c011, f.y), mix(c101, c111, f.y), f.x);
+            return mix(z0, z1, f.z);
+        }
+        half4 main(float2 coord) {
+            half4 src = input.eval(coord);
+            return half4(sampleLut(src.rgb), src.a);
+        }
+    """.trimIndent())
+    shader.setInputShader("lut", BitmapShader(lutBitmap, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
+    return android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "input")
+}
+
+private fun applyCubeLutToBitmap(source: Bitmap, data: CubeLutData): Bitmap {
+    val width = source.width
+    val height = source.height
+    val input = IntArray(width * height)
+    source.getPixels(input, 0, width, 0, 0, width, height)
+    val output = IntArray(input.size)
+    val n = data.size
+    val scale = (n - 1).toFloat()
+    val lut = data.rgb
+    for (i in input.indices) {
+        val color = input[i]
+        val rf = android.graphics.Color.red(color) / 255f * scale
+        val gf = android.graphics.Color.green(color) / 255f * scale
+        val bf = android.graphics.Color.blue(color) / 255f * scale
+        val r0 = rf.toInt(); val g0 = gf.toInt(); val b0 = bf.toInt()
+        val r1 = (r0 + 1).coerceAtMost(n - 1)
+        val g1 = (g0 + 1).coerceAtMost(n - 1)
+        val b1 = (b0 + 1).coerceAtMost(n - 1)
+        val fr = rf - r0; val fg = gf - g0; val fb = bf - b0
+        fun channel(ch: Int): Int {
+            fun at(r: Int, g: Int, b: Int): Float = lut[((b * n + g) * n + r) * 3 + ch]
+            val c00 = at(r0,g0,b0) * (1f-fb) + at(r0,g0,b1) * fb
+            val c01 = at(r0,g1,b0) * (1f-fb) + at(r0,g1,b1) * fb
+            val c10 = at(r1,g0,b0) * (1f-fb) + at(r1,g0,b1) * fb
+            val c11 = at(r1,g1,b0) * (1f-fb) + at(r1,g1,b1) * fb
+            val c0 = c00 * (1f-fg) + c01 * fg
+            val c1 = c10 * (1f-fg) + c11 * fg
+            return ((c0 * (1f-fr) + c1 * fr).coerceIn(0f,1f) * 255f).roundToInt()
+        }
+        output[i] = android.graphics.Color.argb(android.graphics.Color.alpha(color), channel(0), channel(1), channel(2))
+    }
+    return Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).also {
+        it.setPixels(output, 0, width, 0, 0, width, height)
+    }
+}
+
 fun applyFilmFilterToSavedPhoto(context: Context, uri: Uri, filter: FilmFilter) {
     if (filter == FilmFilter.NATURAL) return
     val source = runCatching {
         context.contentResolver.openInputStream(uri)?.use { android.graphics.BitmapFactory.decodeStream(it) }
     }.getOrNull() ?: return
     val output = runCatching {
-        Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888).also { result ->
-            val canvas = android.graphics.Canvas(result)
-            val m = filter.matrix4x4
-            val colorMatrix = android.graphics.ColorMatrix(floatArrayOf(
-                m[0], m[1], m[2], m[3], 0f,
-                m[4], m[5], m[6], m[7], 0f,
-                m[8], m[9], m[10], m[11], 0f,
-                m[12], m[13], m[14], m[15], 0f
-            ))
-            val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-                colorFilter = android.graphics.ColorMatrixColorFilter(colorMatrix)
-            }
-            canvas.drawBitmap(source, 0f, 0f, paint)
-            if (filter.overlay != Color.Transparent) {
-                canvas.drawColor(
-                    android.graphics.Color.argb(
-                        (filter.overlay.alpha * 255f).roundToInt(),
-                        (filter.overlay.red * 255f).roundToInt(),
-                        (filter.overlay.green * 255f).roundToInt(),
-                        (filter.overlay.blue * 255f).roundToInt()
-                    ),
-                    android.graphics.PorterDuff.Mode.SRC_OVER
-                )
-            }
-        }
+        val lut = loadCubeLut(context, filter)
+        if (lut != null) applyCubeLutToBitmap(source, lut) else source.copy(Bitmap.Config.ARGB_8888, true)
     }.getOrNull()
     if (output != null) {
         runCatching {
@@ -2273,8 +2379,12 @@ fun exportStitchedClips(
     val editedItems = clips.map { clip ->
         val effects = mutableListOf<Effect>()
         if (clip.filter != FilmFilter.NATURAL) {
-            val m = clip.filter.matrix4x4
-            effects.add(RgbMatrix { _, _ -> m })
+            val lutEffect = runCatching { createMedia3Lut(context, clip.filter) }.getOrNull()
+            if (lutEffect != null) effects.add(lutEffect)
+            else {
+                val m = clip.filter.matrix4x4
+                effects.add(RgbMatrix { _, _ -> m })
+            }
         }
         if (clip.targetFps < 24) {
             effects.add(FrameDropEffect.createDefaultFrameDropEffect(clip.targetFps.toFloat()))
