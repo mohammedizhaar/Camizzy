@@ -76,10 +76,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -596,7 +598,10 @@ fun VwfndrVueCameraApp() {
     var showSettingsPage by remember { mutableStateOf(false) }
     var isPhotoMode by remember { mutableStateOf(false) }
     var orientationLock by remember { mutableStateOf("AUTO") }
-    val isLandscapeShooting = orientationLock == "LANDSCAPE"
+    val deviceConfiguration = LocalConfiguration.current
+    val isLandscapeShooting = orientationLock != "PORTRAIT" && (
+        orientationLock == "LANDSCAPE" || deviceConfiguration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    )
 
     var is1080p by remember { mutableStateOf(true) }
     val fpsOptions = listOf(5, 8, 12, 18, 24, 30, 48, 60, 120)
@@ -935,7 +940,9 @@ fun VwfndrVueCameraApp() {
             .background(BgBlack)
             .systemBarsPadding()
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
+        Layout(
+            modifier = Modifier.fillMaxSize(),
+            content = {
             // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE LEFT FOR GALLERY/EDITOR)
             Box(
                 modifier = Modifier
@@ -990,9 +997,11 @@ fun VwfndrVueCameraApp() {
                     else -> 9f / 16f
                 }
                 Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(previewAspect)
+                    modifier = (if (isLandscapeShooting) {
+                        Modifier.fillMaxSize()
+                    } else {
+                        Modifier.fillMaxWidth().aspectRatio(previewAspect)
+                    })
                         .align(Alignment.TopCenter)
                         .clipToBounds()
                 ) {
@@ -1361,7 +1370,46 @@ fun VwfndrVueCameraApp() {
                     )
                 }
             }
-        }
+            },
+            measurePolicy = { measurables, constraints ->
+                if (isLandscapeShooting && measurables.size >= 4) {
+                    val previewWidth = (constraints.maxWidth * 0.62f).toInt()
+                    val panelWidth = constraints.maxWidth - previewWidth
+                    val previewPlaceable = measurables[0].measure(
+                        androidx.compose.ui.unit.Constraints(
+                            minWidth = previewWidth,
+                            maxWidth = previewWidth,
+                            minHeight = constraints.maxHeight,
+                            maxHeight = constraints.maxHeight
+                        )
+                    )
+                    val panelConstraints = androidx.compose.ui.unit.Constraints(
+                        minWidth = panelWidth,
+                        maxWidth = panelWidth,
+                        minHeight = 0,
+                        maxHeight = constraints.maxHeight
+                    )
+                    val panelItems = measurables.drop(1).map { it.measure(panelConstraints) }
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        previewPlaceable.placeRelative(0, 0)
+                        var y = 0
+                        panelItems.forEach { item ->
+                            item.placeRelative(previewWidth, y)
+                            y += item.height
+                        }
+                    }
+                } else {
+                    val placeables = measurables.map { it.measure(constraints.copy(minHeight = 0)) }
+                    layout(constraints.maxWidth, constraints.maxHeight) {
+                        var y = 0
+                        placeables.forEach { item ->
+                            item.placeRelative(0, y)
+                            y += item.height
+                        }
+                    }
+                }
+            }
+        )
 
         if (showSettingsPage) {
             CameraSettingsPage(
