@@ -30,7 +30,7 @@ class CubeLutEffect(
 private class CubeLutShaderProgram(
     context: Context,
     useHdr: Boolean,
-    lut: CubeLut
+    private val lut: CubeLut
 ) : BaseGlShaderProgram(useHdr, 1) {
     private val program: GlProgram
     private val lutTextureId: Int
