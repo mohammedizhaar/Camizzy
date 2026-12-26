@@ -1149,7 +1149,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (!isPhotoMode && !isLandscapeShooting) 34.dp else 56.dp),
+                        .height(if (isLandscapeShooting) 44.dp else if (!isPhotoMode) 34.dp else 56.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1213,7 +1213,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (!isPhotoMode && !isLandscapeShooting) 36.dp else 56.dp),
+                        .height(if (isLandscapeShooting) 44.dp else if (!isPhotoMode) 36.dp else 56.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1327,7 +1327,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(78.dp)
+                        .height(if (isLandscapeShooting) 58.dp else 78.dp)
                         .background(GridLine)
                         .padding(top = 1.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
