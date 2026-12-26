@@ -1084,19 +1084,22 @@ fun VwfndrVueCameraApp() {
                                         when {
                                             dragY < -28.dp.toPx() -> {
                                                 if (showSettingsPage) {
-                                                    // Already on settings; another upward drag changes nothing.
                                                     isSettingsExpanded = true
                                                 } else if (!isSettingsExpanded) {
+                                                    // Raise the small handle: show the settings row
+                                                    // and use the taller 3:4 portrait viewfinder.
                                                     isSettingsExpanded = true
+                                                    isWideAspect = false
                                                 } else {
                                                     showSettingsPage = true
                                                 }
                                             }
                                             dragY > 28.dp.toPx() -> {
-                                                if (showSettingsPage) {
-                                                    showSettingsPage = false
-                                                }
+                                                // Lower the small handle: hide the settings row
+                                                // and switch the viewfinder to 9:16.
+                                                showSettingsPage = false
                                                 isSettingsExpanded = false
+                                                isWideAspect = true
                                             }
                                         }
                                     }
@@ -1351,7 +1354,6 @@ fun VwfndrVueCameraApp() {
                         .background(GridLine).padding(top = 1.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
-                    VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "ASPECT", mainValue = if (isWideAspect) "16:9" else "4:3", isSelected = true, isDimmed = false, rotateText = isLandscapeShooting, onClick = { isWideAspect = !isWideAspect })
                     VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "RES", mainValue = if (is1080p) "1080P" else "720P", isSelected = false, isDimmed = false, rotateText = isLandscapeShooting, onClick = { is1080p = !is1080p })
                     VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "FPS", mainValue = "$currentFps", isSelected = false, isDimmed = false, rotateText = isLandscapeShooting, onClick = { fpsIdx = (fpsIdx + 1) % fpsOptions.size })
                     VwfndrGridCell(modifier = Modifier.weight(1f), topLabel = "LENGTH", mainValue = clipButtonValue, isSelected = activeDialTarget == DialTarget.CLIP, isDimmed = false, rotateText = isLandscapeShooting, onClick = { activeDialTarget = DialTarget.CLIP })
