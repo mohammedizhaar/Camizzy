@@ -1848,6 +1848,10 @@ fun VueVlogEditorScreen(
                                     seekTo(activeClip.trimStartMs.toInt())
                                     start()
                                 }
+                                setOnCompletionListener {
+                                    seekTo(activeClip.trimStartMs.toInt())
+                                    start()
+                                }
                                 videoViewRef = this
                             }
                         },
