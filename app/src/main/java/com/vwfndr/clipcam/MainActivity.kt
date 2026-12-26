@@ -18,6 +18,8 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.WindowManager
+import android.view.OrientationEventListener
+import android.view.Surface
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Range
@@ -86,7 +88,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -611,10 +612,32 @@ fun VwfndrVueCameraApp() {
     var isPhotoMode by remember { mutableStateOf(false) }
     var isWideAspect by remember { mutableStateOf(false) } // 4:3 default; toggle to 16:9
     var orientationLock by remember { mutableStateOf("AUTO") }
-    val deviceConfiguration = LocalConfiguration.current
-    val isLandscapeShooting = orientationLock != "PORTRAIT" && (
-        orientationLock == "LANDSCAPE" || deviceConfiguration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-    )
+    var physicalOrientationDegrees by remember { mutableIntStateOf(0) }
+    var cameraTargetRotation by remember { mutableIntStateOf(Surface.ROTATION_0) }
+    val isLandscapeShooting = when (orientationLock) {
+        "LANDSCAPE" -> true
+        "PORTRAIT" -> false
+        else -> physicalOrientationDegrees in 45..134 || physicalOrientationDegrees in 225..314
+    }
+    // Keep the app window portrait while still reading the device's physical rotation.
+    DisposableEffect(context) {
+        val activity = context as? ComponentActivity
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        val listener = object : OrientationEventListener(context) {
+            override fun onOrientationChanged(orientation: Int) {
+                if (orientation == ORIENTATION_UNKNOWN) return
+                physicalOrientationDegrees = orientation
+                cameraTargetRotation = when {
+                    orientation in 45..134 -> Surface.ROTATION_270
+                    orientation in 225..314 -> Surface.ROTATION_90
+                    orientation in 135..224 -> Surface.ROTATION_180
+                    else -> Surface.ROTATION_0
+                }
+            }
+        }
+        if (listener.canDetectOrientation()) listener.enable()
+        onDispose { listener.disable() }
+    }
 
     var is1080p by remember { mutableStateOf(true) }
     val fpsOptions = listOf(5, 8, 12, 18, 24, 30, 48, 60, 120)
@@ -623,8 +646,19 @@ fun VwfndrVueCameraApp() {
     var clipDurIdx by remember { mutableIntStateOf(2) }
 
     var camera by remember { mutableStateOf<Camera?>(null) }
+    var previewUseCase by remember { mutableStateOf<Preview?>(null) }
     var videoCapture by remember { mutableStateOf<VideoCapture<Recorder>?>(null) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    LaunchedEffect(cameraTargetRotation, orientationLock) {
+        val rotation = when (orientationLock) {
+            "LANDSCAPE" -> Surface.ROTATION_90
+            "PORTRAIT" -> Surface.ROTATION_0
+            else -> cameraTargetRotation
+        }
+        previewUseCase?.targetRotation = rotation
+        imageCapture?.targetRotation = rotation
+        videoCapture?.targetRotation = rotation
+    }
     var activeRecording by remember { mutableStateOf<Recording?>(null) }
     var isRecording by remember { mutableStateOf(false) }
     var resumeAfterLensSwitch by remember { mutableStateOf(false) }
@@ -797,6 +831,8 @@ fun VwfndrVueCameraApp() {
             .build().also {
             it.setSurfaceProvider(previewView.surfaceProvider)
         }
+        previewUseCase = preview
+        preview.targetRotation = cameraTargetRotation
 
         val preferredQuality = if (is1080p && !currentLens.isMacro) Quality.FHD else Quality.HD
         val qualitySelector = QualitySelector.fromOrderedList(
@@ -811,11 +847,13 @@ fun VwfndrVueCameraApp() {
         val vc = VideoCapture.Builder(recorder)
             .setTargetFrameRate(Range(currentFps, currentFps))
             .build()
+        vc.targetRotation = cameraTargetRotation
         videoCapture = vc
         val stillCapture = ImageCapture.Builder()
             // Use the maximum still resolution exposed by the selected lens.
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build()
+        stillCapture.targetRotation = cameraTargetRotation
         imageCapture = stillCapture
 
         val selector = if (currentLens.useDirectIdFilter && currentLens.cameraId.isNotBlank()) {
@@ -1003,17 +1041,9 @@ fun VwfndrVueCameraApp() {
                         ) { _, dragAmount -> dy += dragAmount }
                     }
             ) {
-                val previewAspect = if (isWideAspect) {
-                    if (isLandscapeShooting) 16f / 9f else 9f / 16f
-                } else {
-                    if (isLandscapeShooting) 4f / 3f else 3f / 4f
-                }
+                val previewAspect = if (isWideAspect) 9f / 16f else 3f / 4f
                 Box(
-                    modifier = (if (isLandscapeShooting) {
-                        Modifier.fillMaxSize()
-                    } else {
-                        Modifier.fillMaxWidth().aspectRatio(previewAspect)
-                    })
+                    modifier = Modifier.fillMaxWidth().aspectRatio(previewAspect)
                         .align(Alignment.TopCenter)
                         .clipToBounds()
                 ) {
@@ -1125,7 +1155,7 @@ fun VwfndrVueCameraApp() {
 
             // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
-                modifier = Modifier.height(if (isLandscapeShooting) 22.dp else 24.dp),
+                modifier = Modifier.height(24.dp),
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
@@ -1183,7 +1213,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isLandscapeShooting) 44.dp else 44.dp),
+                        .height(44.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1247,7 +1277,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(if (isLandscapeShooting) 44.dp else 46.dp),
+                        .height(46.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1346,7 +1376,7 @@ fun VwfndrVueCameraApp() {
                 exit = shrinkVertically(shrinkTowards = Alignment.Bottom)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth().height(if (isLandscapeShooting) 48.dp else 54.dp)
+                    modifier = Modifier.fillMaxWidth().height(54.dp)
                         .background(GridLine).padding(top = 1.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
@@ -1358,60 +1388,33 @@ fun VwfndrVueCameraApp() {
             }
             },
             measurePolicy = { measurables, constraints ->
-                if (isLandscapeShooting && measurables.size >= 4) {
-                    val previewWidth = (constraints.maxWidth * 0.62f).toInt()
-                    val panelWidth = constraints.maxWidth - previewWidth
-                    val previewPlaceable = measurables[0].measure(
-                        androidx.compose.ui.unit.Constraints(
-                            minWidth = previewWidth,
-                            maxWidth = previewWidth,
-                            minHeight = constraints.maxHeight,
-                            maxHeight = constraints.maxHeight
-                        )
+                val width = constraints.maxWidth
+                val maxHeight = constraints.maxHeight
+                val ruler = measurables[1].measure(
+                    androidx.compose.ui.unit.Constraints.fixed(width, 24.dp.roundToPx())
+                )
+                val grid = measurables[2].measure(
+                    androidx.compose.ui.unit.Constraints(
+                        minWidth = width, maxWidth = width,
+                        minHeight = 0, maxHeight = maxHeight
                     )
-                    val panelConstraints = androidx.compose.ui.unit.Constraints(
-                        minWidth = panelWidth,
-                        maxWidth = panelWidth,
-                        minHeight = 0,
-                        maxHeight = constraints.maxHeight
+                )
+                val settings = measurables[3].measure(
+                    androidx.compose.ui.unit.Constraints(
+                        minWidth = width, maxWidth = width,
+                        minHeight = 0, maxHeight = maxHeight
                     )
-                    val panelItems = measurables.drop(1).map { it.measure(panelConstraints) }
-                    layout(constraints.maxWidth, constraints.maxHeight) {
-                        previewPlaceable.placeRelative(0, 0)
-                        var y = 0
-                        panelItems.forEach { item ->
-                            item.placeRelative(previewWidth, y)
-                            y += item.height
-                        }
-                    }
-                } else {
-                    // Keep the controls anchored to the bottom and let the viewfinder
-                    // consume only the remaining height. This prevents the preview's
-                    // aspect-ratio measurement from pushing controls off-screen.
-                    val width = constraints.maxWidth
-                    val maxHeight = constraints.maxHeight
-                    val rulerHeight = (if (isLandscapeShooting) 22.dp else 24.dp).roundToPx()
-                    val ruler = measurables[1].measure(
-                        androidx.compose.ui.unit.Constraints.fixed(width, rulerHeight)
-                    )
-                    val grid = measurables[2].measure(
-                        androidx.compose.ui.unit.Constraints(
-                            minWidth = width, maxWidth = width,
-                            minHeight = 0, maxHeight = maxHeight
-                        )
-                    )
-                    // Let the thin ruler float across the lower edge of the viewfinder.
-                    // Only half its height consumes layout space, so controls stay reachable.
-                    val rulerOverlap = ruler.height / 2
-                    val previewHeight = (maxHeight - rulerOverlap - grid.height).coerceAtLeast(0)
-                    val preview = measurables[0].measure(
-                        androidx.compose.ui.unit.Constraints.fixed(width, previewHeight)
-                    )
-                    layout(width, maxHeight) {
-                        preview.placeRelative(0, 0)
-                        ruler.placeRelative(0, (preview.height - rulerOverlap).coerceAtLeast(0))
-                        grid.placeRelative(0, preview.height + rulerOverlap)
-                    }
+                )
+                val rulerOverlap = ruler.height / 2
+                val previewHeight = (maxHeight - rulerOverlap - grid.height - settings.height).coerceAtLeast(0)
+                val preview = measurables[0].measure(
+                    androidx.compose.ui.unit.Constraints.fixed(width, previewHeight)
+                )
+                layout(width, maxHeight) {
+                    preview.placeRelative(0, 0)
+                    ruler.placeRelative(0, (preview.height - rulerOverlap).coerceAtLeast(0))
+                    grid.placeRelative(0, preview.height + rulerOverlap)
+                    settings.placeRelative(0, preview.height + rulerOverlap + grid.height)
                 }
             }
         )
@@ -1436,11 +1439,9 @@ fun VwfndrVueCameraApp() {
                 onOrientationLock = { selected ->
                     orientationLock = selected
                     val activity = context as? ComponentActivity
-                    activity?.requestedOrientation = when (selected) {
-                        "PORTRAIT" -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                        "LANDSCAPE" -> ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
-                        else -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-                    }
+                    // The camera interface always stays portrait; this selection
+                    // changes label and capture orientation only.
+                    activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
                 },
                 onResetExposure = { speedNorm = null; isoNorm = null; focusNorm = null; evNorm = 0.5f },
                 onOpenEditor = { showSettingsPage = false; showVueEditor = true },
