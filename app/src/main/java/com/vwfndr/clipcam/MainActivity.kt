@@ -647,7 +647,7 @@ fun VwfndrVueCameraApp() {
         PreviewView(context).apply {
             implementationMode = PreviewView.ImplementationMode.COMPATIBLE
             // Preserve source aspect ratio; fit rather than stretch or crop.
-            scaleType = PreviewView.ScaleType.FIT_CENTER
+            scaleType = PreviewView.ScaleType.FILL_CENTER
         }
     }
 
@@ -795,7 +795,7 @@ fun VwfndrVueCameraApp() {
         val provider = ProcessCameraProvider.getInstance(context).get()
         provider.unbindAll()
 
-        val previewRatio = if (isPhotoMode) AspectRatio.RATIO_4_3 else AspectRatio.RATIO_16_9
+        val previewRatio = AspectRatio.RATIO_16_9
         val previewBuilder = Preview.Builder()
             .setTargetAspectRatio(previewRatio)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && currentLens.physicalCameraId != null) {
@@ -825,7 +825,8 @@ fun VwfndrVueCameraApp() {
         val vc = videoBuilder.build()
         videoCapture = vc
         val stillBuilder = ImageCapture.Builder()
-            // Use the maximum still resolution exposed by the selected lens.
+            // Keep still capture aligned with the 9:16 portrait viewfinder.
+            .setTargetAspectRatio(AspectRatio.RATIO_16_9)
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && currentLens.physicalCameraId != null) {
             Camera2Interop.Extender(stillBuilder)
@@ -1034,19 +1035,6 @@ fun VwfndrVueCameraApp() {
                         ) { _, dragAmount -> dy += dragAmount }
                     }
             ) {
-                val previewAspect = when {
-                    isPhotoMode && isLandscapeShooting -> 4f / 3f
-                    isPhotoMode -> 3f / 4f
-                    isLandscapeShooting -> 16f / 9f
-                    else -> 9f / 16f
-                }
-                Box(
-                    modifier = Modifier
-                        .fillMaxHeight()
-                        .aspectRatio(previewAspect)
-                        .align(Alignment.Center)
-                        .clipToBounds()
-                ) {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -1074,7 +1062,6 @@ fun VwfndrVueCameraApp() {
                     )
                 }
 
-                } // end ratio-constrained viewfinder content
 
                 if (recordedClips.isNotEmpty()) {
                     Box(
@@ -1157,7 +1144,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(84.dp),
+                        .height(80.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1221,7 +1208,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(86.dp),
+                        .height(82.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -1335,7 +1322,7 @@ fun VwfndrVueCameraApp() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(78.dp)
+                        .height(74.dp)
                         .background(GridLine)
                         .padding(top = 1.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
@@ -1607,7 +1594,7 @@ fun DirectRulerSlider(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(52.dp)
+            .height(42.dp)
             .background(Color(0xFF070708))
             .border(0.5.dp, GridLine)
             .pointerInput(Unit) {
@@ -1660,16 +1647,16 @@ fun DirectRulerSlider(
                 val isMajor = i % 6 == 0
                 val isMid = i % 3 == 0
                 val tickH = when {
-                    isMajor -> 16.dp.toPx()
-                    isMid -> 11.dp.toPx()
-                    else -> 7.dp.toPx()
+                    isMajor -> 12.dp.toPx()
+                    isMid -> 9.dp.toPx()
+                    else -> 6.dp.toPx()
                 }
                 val passed = tx <= thumbX
                 drawLine(
                     color = if (passed) NeonLime.copy(alpha = 0.75f) else Color(0xFF4A4A52),
                     start = Offset(tx, centerY - tickH / 2f),
                     end = Offset(tx, centerY + tickH / 2f),
-                    strokeWidth = if (isMajor) 2.dp.toPx() else 1.2.dp.toPx()
+                    strokeWidth = if (isMajor) 1.5.dp.toPx() else 1.dp.toPx()
                 )
             }
 
@@ -1677,11 +1664,11 @@ fun DirectRulerSlider(
                 color = NeonLime,
                 start = Offset(trackStart, centerY),
                 end = Offset(thumbX, centerY),
-                strokeWidth = 2.5.dp.toPx()
+                strokeWidth = 1.6.dp.toPx()
             )
 
-            val thumbW = 14.dp.toPx()
-            val thumbH = 26.dp.toPx()
+            val thumbW = 10.dp.toPx()
+            val thumbH = 20.dp.toPx()
             drawRoundRect(
                 color = NeonLime,
                 topLeft = Offset(thumbX - thumbW / 2f, centerY - thumbH / 2f),
