@@ -1269,29 +1269,6 @@ fun VwfndrVueCameraApp() {
                             .weight(2f)
                             .fillMaxHeight()
                             .background(CellSurface)
-                            .pointerInput(isPhotoMode, isRecording) {
-                                var dragX = 0f
-                                var dragY = 0f
-                                detectDragGestures(
-                                    onDrag = { change, amount ->
-                                        change.consume()
-                                        dragX += amount.x
-                                        dragY += amount.y
-                                    },
-                                    onDragEnd = {
-                                        if (!isRecording) {
-                                            if (kotlin.math.abs(dragY) > 35.dp.toPx() && kotlin.math.abs(dragY) > kotlin.math.abs(dragX)) {
-                                                isPhotoMode = dragY < 0f
-                                            } else if (kotlin.math.abs(dragX) > 48.dp.toPx()) {
-                                                isPhotoMode = dragX > 0f
-                                            }
-                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        }
-                                        dragX = 0f
-                                        dragY = 0f
-                                    }
-                                )
-                            }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1306,15 +1283,47 @@ fun VwfndrVueCameraApp() {
                                         else -> NeonLime
                                     }
                                 )
-                                .clickable(enabled = !isExporting && !isCapturingPhoto) {
-                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    if (isPhotoMode) {
-                                        captureStillPhoto()
-                                    } else if (isRecording) {
-                                        resumeAfterLensSwitch = false
-                                        stopClipRecording()
-                                    } else {
-                                        startClipRecording(videoCapture)
+                                .pointerInput(isPhotoMode, isRecording, isExporting, isCapturingPhoto) {
+                                    awaitEachGesture {
+                                        val down = awaitFirstDown(requireUnconsumed = false)
+                                        var totalX = 0f
+                                        var totalY = 0f
+                                        var dragStarted = false
+                                        var pointerId = down.id
+                                        while (true) {
+                                            val event = awaitPointerEvent()
+                                            val change = event.changes.firstOrNull { it.id == pointerId }
+                                                ?: event.changes.firstOrNull()
+                                                ?: break
+                                            if (!change.pressed) break
+                                            totalX += change.position.x - change.previousPosition.x
+                                            totalY += change.position.y - change.previousPosition.y
+                                            if (!dragStarted && (kotlin.math.abs(totalX) > viewConfiguration.touchSlop ||
+                                                kotlin.math.abs(totalY) > viewConfiguration.touchSlop)) {
+                                                dragStarted = true
+                                            }
+                                            if (dragStarted) change.consume()
+                                            pointerId = change.id
+                                        }
+                                        if (!isExporting && !isCapturingPhoto && !isRecording && dragStarted) {
+                                            if (kotlin.math.abs(totalY) > 35.dp.toPx() &&
+                                                kotlin.math.abs(totalY) > kotlin.math.abs(totalX)) {
+                                                isPhotoMode = totalY < 0f
+                                            } else if (kotlin.math.abs(totalX) > 48.dp.toPx()) {
+                                                isPhotoMode = totalX > 0f
+                                            }
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        } else if (!dragStarted && !isExporting && !isCapturingPhoto) {
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            if (isPhotoMode) {
+                                                captureStillPhoto()
+                                            } else if (isRecording) {
+                                                resumeAfterLensSwitch = false
+                                                stopClipRecording()
+                                            } else {
+                                                startClipRecording(videoCapture)
+                                            }
+                                        }
                                     }
                                 },
                             contentAlignment = Alignment.Center
