@@ -139,12 +139,12 @@ enum class FilmFilter(
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
-    // Cool, faded Japanese cinema-inspired palette: cyan/blue shadows,
-    // restrained reds, softer greens and a subtle cool lift.
-    NIHON("NIHON", Color(0x101C3B58), floatArrayOf(
-        0.885f, 0.035f, 0.015f, 0.006f,
-        0.018f, 0.945f, 0.025f, 0.012f,
-        0.030f, 0.065f, 1.075f, 0.030f,
+    // Blue-cyan faded Japanese cinema look: lower contrast and red saturation,
+    // cooler greens, lifted blue shadows and a restrained cyan wash.
+    NIHON("NIHON", Color(0x18265F9B), floatArrayOf(
+        0.865f, 0.045f, 0.020f, 0.006f,
+        0.018f, 0.925f, 0.060f, 0.012f,
+        0.028f, 0.095f, 1.105f, 0.045f,
         0f, 0f, 0f, 1f
     )),
     VIVID_FILM("VIVID FILM", Color(0x120F0900), floatArrayOf(
@@ -778,7 +778,7 @@ fun VwfndrVueCameraApp() {
             .build()
         videoCapture = vc
         val stillCapture = ImageCapture.Builder()
-            .setTargetAspectRatio(AspectRatio.RATIO_4_3)
+            // Use the maximum still resolution exposed by the selected lens.
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
             .build()
         imageCapture = stillCapture
@@ -967,6 +967,19 @@ fun VwfndrVueCameraApp() {
                         ) { _, dragAmount -> dy += dragAmount }
                     }
             ) {
+                val previewAspect = when {
+                    isPhotoMode && isLandscapeShooting -> 4f / 3f
+                    isPhotoMode -> 3f / 4f
+                    isLandscapeShooting -> 16f / 9f
+                    else -> 9f / 16f
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .aspectRatio(previewAspect)
+                        .align(Alignment.Center)
+                        .clipToBounds()
+                ) {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize().graphicsLayer {
@@ -1004,6 +1017,8 @@ fun VwfndrVueCameraApp() {
                             .background(activeFilter.overlay)
                     )
                 }
+
+                } // end ratio-constrained viewfinder content
 
                 if (recordedClips.isNotEmpty()) {
                     Box(
@@ -1382,6 +1397,13 @@ fun VwfndrVueCameraApp() {
                     recordedClips[idx] = recordedClips[idx].copy(slowShutter = enabled, slowShutterStrength = strength.coerceIn(0f, 1f))
                     saveDraftsManifest(context, recordedClips)
                 },
+                onChangeClipTrim = { idx, startMs, endMs ->
+                    recordedClips[idx] = recordedClips[idx].copy(
+                        trimStartMs = startMs.coerceAtLeast(0L),
+                        trimEndMs = endMs.coerceAtLeast(startMs + 100L)
+                    )
+                    saveDraftsManifest(context, recordedClips)
+                },
                 onDeleteClip = { idx ->
                     val removed = recordedClips.removeAt(idx)
                     removed.file.delete()
@@ -1677,6 +1699,7 @@ fun VueVlogEditorScreen(
     onReorder: (Int, Int) -> Unit,
     onChangeClipFilter: (Int, FilmFilter) -> Unit,
     onChangeClipSlowShutter: (Int, Boolean, Float) -> Unit,
+    onChangeClipTrim: (Int, Long, Long) -> Unit,
     onDeleteClip: (Int) -> Unit,
     onClose: () -> Unit,
     onExport: () -> Unit
@@ -1686,6 +1709,8 @@ fun VueVlogEditorScreen(
     var selectedIdx by remember { mutableIntStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var playbackPositionMs by remember { mutableLongStateOf(0L) }
+    var isSeeking by remember { mutableStateOf(false) }
     val editorBlendFrames = remember { mutableStateListOf<Bitmap>() }
 
     val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
@@ -1729,6 +1754,14 @@ fun VueVlogEditorScreen(
 
     LaunchedEffect(activeClip?.id) {
         isPlaying = true
+        playbackPositionMs = 0L
+    }
+
+    LaunchedEffect(activeClip?.id, isPlaying, isSeeking) {
+        while (activeClip != null && isPlaying && !isSeeking) {
+            playbackPositionMs = videoViewRef?.currentPosition?.toLong() ?: playbackPositionMs
+            delay(100L)
+        }
     }
 
     Column(
@@ -1870,6 +1903,32 @@ fun VueVlogEditorScreen(
         }
 
         if (activeClip != null) {
+            val clipDurationMs = (activeClip.durationSec * 1000f).toLong().coerceAtLeast(1L)
+            val trimStart = activeClip.trimStartMs.coerceIn(0L, clipDurationMs - 1L)
+            val trimEnd = (if (activeClip.trimEndMs < 0L) clipDurationMs else activeClip.trimEndMs)
+                .coerceIn(trimStart + 1L, clipDurationMs)
+            Column(
+                modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 14.dp, vertical = 4.dp)
+            ) {
+                Slider(
+                    value = playbackPositionMs.coerceIn(0L, clipDurationMs).toFloat(),
+                    onValueChange = {
+                        isSeeking = true
+                        playbackPositionMs = it.toLong()
+                        videoViewRef?.seekTo(playbackPositionMs.toInt())
+                    },
+                    onValueChangeFinished = {
+                        videoViewRef?.seekTo(playbackPositionMs.toInt())
+                        isSeeking = false
+                    },
+                    valueRange = 0f..clipDurationMs.toFloat(),
+                    enabled = !isExporting
+                )
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(String.format(Locale.US, "%.2fs", playbackPositionMs / 1000f), color = NeonLime, fontSize = 10.sp)
+                    Text(String.format(Locale.US, "%.2fs", clipDurationMs / 1000f), color = TextDim, fontSize = 10.sp)
+                }
+            }
             LazyRow(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1914,6 +1973,27 @@ fun VueVlogEditorScreen(
                     onValueChange = { onChangeClipSlowShutter(safeIdx, activeClip.slowShutter, it) },
                     valueRange = 0f..1f,
                     enabled = activeClip.slowShutter && !isExporting
+                )
+                Box(Modifier.fillMaxWidth().height(1.dp).background(GridLine))
+                Text("TRIM START  ${String.format(Locale.US, "%.2fs", trimStart / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Slider(
+                    value = trimStart.toFloat(),
+                    onValueChange = { value ->
+                        val nextStart = value.toLong().coerceIn(0L, (trimEnd - 100L).coerceAtLeast(0L))
+                        onChangeClipTrim(safeIdx, nextStart, trimEnd)
+                    },
+                    valueRange = 0f..clipDurationMs.toFloat(),
+                    enabled = !isExporting
+                )
+                Text("TRIM END  ${String.format(Locale.US, "%.2fs", trimEnd / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                Slider(
+                    value = trimEnd.toFloat(),
+                    onValueChange = { value ->
+                        val nextEnd = value.toLong().coerceIn(trimStart + 100L, clipDurationMs)
+                        onChangeClipTrim(safeIdx, trimStart, nextEnd)
+                    },
+                    valueRange = 0f..clipDurationMs.toFloat(),
+                    enabled = !isExporting
                 )
             }
 
@@ -2098,7 +2178,20 @@ fun exportStitchedClips(
                 Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
             )
         )
-        EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(clip.file)))
+        val sourceDurationMs = (clip.durationSec * 1000f).toLong().coerceAtLeast(1L)
+        val trimStartMs = clip.trimStartMs.coerceIn(0L, sourceDurationMs - 1L)
+        val trimEndMs = (if (clip.trimEndMs < 0L) sourceDurationMs else clip.trimEndMs)
+            .coerceIn(trimStartMs + 1L, sourceDurationMs)
+        val mediaItem = MediaItem.Builder()
+            .setUri(Uri.fromFile(clip.file))
+            .setClippingConfiguration(
+                MediaItem.ClippingConfiguration.Builder()
+                    .setStartPositionMs(trimStartMs)
+                    .setEndPositionMs(trimEndMs)
+                    .build()
+            )
+            .build()
+        EditedMediaItem.Builder(mediaItem)
             .setEffects(Effects(emptyList(), effects))
             .build()
     }
