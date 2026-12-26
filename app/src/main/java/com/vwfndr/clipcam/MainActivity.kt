@@ -749,7 +749,12 @@ fun VwfndrVueCameraApp() {
         val recorder = Recorder.Builder()
             .setQualitySelector(qualitySelector)
             .build()
-        val vc = VideoCapture.withOutput(recorder)
+        // Give CameraX the requested capture rate as a use-case target.
+        // Camera2Interop below still selects the nearest range actually exposed
+        // by this lens; low-FPS modes are finalized by frame dropping on export.
+        val vc = VideoCapture.Builder(recorder)
+            .setTargetFrameRate(Range(currentFps, currentFps))
+            .build()
         videoCapture = vc
         val stillCapture = ImageCapture.Builder()
             .setCaptureMode(ImageCapture.CAPTURE_MODE_MAXIMIZE_QUALITY)
@@ -1158,6 +1163,19 @@ fun VwfndrVueCameraApp() {
                             .weight(2f)
                             .fillMaxHeight()
                             .background(CellSurface)
+                            .pointerInput(isPhotoMode, isRecording) {
+                                var dragX = 0f
+                                detectHorizontalDragGestures(
+                                    onHorizontalDrag = { _, amount -> dragX += amount },
+                                    onDragEnd = {
+                                        if (!isRecording && kotlin.math.abs(dragX) > 48f) {
+                                            isPhotoMode = dragX > 0f
+                                            haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        }
+                                        dragX = 0f
+                                    }
+                                )
+                            }
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1166,19 +1184,6 @@ fun VwfndrVueCameraApp() {
                                 .then(if (isPhotoMode) Modifier.size(66.dp) else Modifier.fillMaxSize())
                                 .clip(CircleShape)
                                 .background(if (isRecording) RecRed else NeonLime)
-                                .pointerInput(isPhotoMode, isRecording) {
-                                    var dragX = 0f
-                                    detectHorizontalDragGestures(
-                                        onHorizontalDrag = { _, amount -> dragX += amount },
-                                        onDragEnd = {
-                                            if (!isRecording && kotlin.math.abs(dragX) > 42f) {
-                                                isPhotoMode = dragX > 0f
-                                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            }
-                                            dragX = 0f
-                                        }
-                                    )
-                                }
                                 .clickable(enabled = !isExporting && !isCapturingPhoto) {
                                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                     if (isPhotoMode) {
@@ -1439,7 +1444,7 @@ fun CameraSettingsPage(
             Text("VIDEO QUALITY", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             SettingsChoiceRow("RESOLUTION", if (is1080p) "1080P" else "720P", "TAP TO CHANGE") { onResolution(!is1080p) }
             SettingsChoiceRow("FRAME RATE", "$currentFps FPS", "NEXT AVAILABLE • LOW FPS APPLIED ON EXPORT") { onFps(fpsOptions[(fpsOptions.indexOf(currentFps) + 1) % fpsOptions.size]) }
-            Text("Low frame rates (below 24 FPS) are rendered when you export the edited video. The live camera records at the closest frame-rate range supported by the selected lens. 48/60/120 FPS require matching camera hardware support.", color = TextDim, fontSize = 10.sp)
+            Text("The selected FPS is a capture target; CameraX and the selected lens may use the nearest supported range. Below 24 FPS is finalized during export. 48/60/120 FPS require matching camera hardware support.", color = TextDim, fontSize = 10.sp)
             SettingsChoiceRow("DEFAULT CLIP LENGTH", if (currentClipSec == 0) "FREE" else "${currentClipSec} SEC", "NEXT AVAILABLE") { onClipDuration(clipDurations[(clipDurations.indexOf(currentClipSec) + 1) % clipDurations.size]) }
             Text("CAMERA CONTROLS", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             SettingsChoiceRow("EXPOSURE / ISO / FOCUS", "RESET TO AUTO", "CLEAR MANUAL OVERRIDES", onResetExposure)
