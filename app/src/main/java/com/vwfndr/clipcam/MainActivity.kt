@@ -54,6 +54,7 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -1493,6 +1494,7 @@ fun VwfndrVueCameraApp() {
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun VwfndrGridCell(
     modifier: Modifier = Modifier,
