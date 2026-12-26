@@ -52,6 +52,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
@@ -101,17 +102,12 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-enum class CameraMode(val label: String) {
-    AUTO("AUTO"),
-    PRO("PRO"),
-    CLIP("CLIP")
-}
-
 enum class DialTarget(val label: String) {
     SHUTTER("SPEED"),
     EV("EV"),
     ISO("ISO"),
-    FOCUS("FOCUS")
+    FOCUS("FOCUS"),
+    CLIP("CLIP")
 }
 
 enum class FilmFilter(
@@ -333,7 +329,6 @@ fun VwfndrVueCameraApp() {
     val lensOptions = remember { probeAllPhysicalLenses(context) }
     var lensIdx by remember { mutableIntStateOf(0) }
 
-    var cameraMode by remember { mutableStateOf(CameraMode.AUTO) }
     var activeFilter by remember { mutableStateOf(FilmFilter.RAW) }
 
     var activeDialTarget by remember { mutableStateOf(DialTarget.EV) }
@@ -557,12 +552,14 @@ fun VwfndrVueCameraApp() {
         DialTarget.EV -> evNorm
         DialTarget.ISO -> isoNorm ?: 0.25f
         DialTarget.FOCUS -> focusNorm ?: 0.5f
+        DialTarget.CLIP -> clipDurIdx.toFloat() / (clipDurations.size - 1).coerceAtLeast(1)
     }
 
     val speedButtonValue = speedNorm?.let { "1/${(1000 - it * 985).roundToInt()}" } ?: "AUTO"
     val evButtonValue = formatEvFraction(evNorm)
     val isoButtonValue = isoNorm?.let { "${(100 + it * 3100).roundToInt()}" } ?: "AUTO"
     val focusButtonValue = focusNorm?.let { "${(it * 100).roundToInt()}%" } ?: "AF"
+    val clipButtonValue = if (currentClipSec == 0) "FREE" else "${currentClipSec}S"
 
     Box(
         modifier = Modifier
@@ -571,13 +568,25 @@ fun VwfndrVueCameraApp() {
             .systemBarsPadding()
     ) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW
+            // 1. CLEAN FULL-TOP VIEWFINDER PREVIEW (SWIPE RIGHT TO OPEN GALLERY/EDITOR)
             Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .clipToBounds()
-                    .pointerInput(Unit) {
+                    .pointerInput(isRecording) {
+                        var dx = 0f
+                        detectHorizontalDragGestures(
+                            onDragEnd = {
+                                if (dx > 65f && !isRecording) {
+                                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showVueEditor = true
+                                }
+                                dx = 0f
+                            }
+                        ) { _, dragAmount -> dx += dragAmount }
+                    }
+                    .pointerInput(isRecording) {
                         var dy = 0f
                         detectVerticalDragGestures(
                             onDragEnd = {
@@ -612,6 +621,25 @@ fun VwfndrVueCameraApp() {
                     )
                 }
 
+                if (recordedClips.isNotEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.Black.copy(alpha = 0.6f))
+                            .clickable(enabled = !isRecording) { showVueEditor = true }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "CLIPS (${recordedClips.size}) →",
+                            color = NeonLime,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 Box(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -620,7 +648,7 @@ fun VwfndrVueCameraApp() {
                         .height(5.dp)
                         .clip(CircleShape)
                         .background(if (isSettingsExpanded) NeonLime else Color.White.copy(alpha = 0.8f))
-                        .pointerInput(Unit) {
+                        .pointerInput(isRecording) {
                             var dy = 0f
                             detectVerticalDragGestures(
                                 onDragEnd = {
@@ -636,7 +664,7 @@ fun VwfndrVueCameraApp() {
                 )
             }
 
-            // 2. DIRECT-TRACKING RULER SLIDER (LEFT = MIN, RIGHT = MAX, GREEN SLIDER DRAGS DIRECTLY)
+            // 2. DIRECT-TRACKING RULER SLIDER
             DirectRulerSlider(
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
@@ -644,65 +672,58 @@ fun VwfndrVueCameraApp() {
                     DialTarget.EV -> "-2.0"
                     DialTarget.ISO -> "100"
                     DialTarget.FOCUS -> "FAR"
+                    DialTarget.CLIP -> "1S"
                 },
                 maxLabel = when (activeDialTarget) {
                     DialTarget.SHUTTER -> "1/15"
                     DialTarget.EV -> "+2.0"
                     DialTarget.ISO -> "3200"
                     DialTarget.FOCUS -> "NEAR"
+                    DialTarget.CLIP -> "FREE"
                 },
                 value = activeDialValue,
                 onValueChange = { next ->
                     when (activeDialTarget) {
-                        DialTarget.SHUTTER -> {
-                            cameraMode = CameraMode.PRO
-                            speedNorm = next
-                        }
+                        DialTarget.SHUTTER -> speedNorm = next
                         DialTarget.EV -> {
                             if (speedNorm != null || isoNorm != null) {
                                 speedNorm = null
                                 isoNorm = null
-                                if (cameraMode == CameraMode.PRO) cameraMode = CameraMode.AUTO
                             }
                             evNorm = next
                         }
-                        DialTarget.ISO -> {
-                            cameraMode = CameraMode.PRO
-                            isoNorm = next
-                        }
-                        DialTarget.FOCUS -> {
-                            focusNorm = next
+                        DialTarget.ISO -> isoNorm = next
+                        DialTarget.FOCUS -> focusNorm = next
+                        DialTarget.CLIP -> {
+                            clipDurIdx = (next * (clipDurations.size - 1)).roundToInt()
+                                .coerceIn(0, clipDurations.lastIndex)
                         }
                     }
                 },
                 onDoubleTap = {
                     haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                     when (activeDialTarget) {
-                        DialTarget.SHUTTER -> {
-                            speedNorm = null
-                            if (isoNorm == null) cameraMode = CameraMode.AUTO
-                        }
+                        DialTarget.SHUTTER -> speedNorm = null
                         DialTarget.EV -> evNorm = 0.5f
-                        DialTarget.ISO -> {
-                            isoNorm = null
-                            if (speedNorm == null) cameraMode = CameraMode.AUTO
-                        }
+                        DialTarget.ISO -> isoNorm = null
                         DialTarget.FOCUS -> focusNorm = null
+                        DialTarget.CLIP -> clipDurIdx = 2
                     }
                 }
             )
 
-            // 3. TWO ROWS OF BUTTONS AT BOTTOM
+            // 3. CLEAN 4-ROW BUTTON GRID (ROW 1-2 ALWAYS VISIBLE, ROW 3-4 IN EXPANDED DOCK)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(GridLine),
                 verticalArrangement = Arrangement.spacedBy(1.dp)
             ) {
+                // ROW 1: SPEED | EV | ISO | FOCUS
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(86.dp),
+                        .height(84.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -714,10 +735,7 @@ fun VwfndrVueCameraApp() {
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.SHUTTER
-                            if (speedNorm == null) {
-                                speedNorm = 0.35f
-                                cameraMode = CameraMode.PRO
-                            }
+                            if (speedNorm == null) speedNorm = 0.35f
                         }
                     )
                     VwfndrGridCell(
@@ -740,10 +758,7 @@ fun VwfndrVueCameraApp() {
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.ISO
-                            if (isoNorm == null) {
-                                isoNorm = 0.25f
-                                cameraMode = CameraMode.PRO
-                            }
+                            if (isoNorm == null) isoNorm = 0.25f
                         }
                     )
                     VwfndrGridCell(
@@ -755,17 +770,16 @@ fun VwfndrVueCameraApp() {
                         onClick = {
                             haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             activeDialTarget = DialTarget.FOCUS
-                            if (focusNorm == null) {
-                                focusNorm = 0.5f
-                            }
+                            if (focusNorm == null) focusNorm = 0.5f
                         }
                     )
                 }
 
+                // ROW 2: LENS (1 col) | FILTER (1 col) | WIDE SHUTTER BUTTON (covers 2 cols)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(88.dp),
+                        .height(86.dp),
                     horizontalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
                     VwfndrGridCell(
@@ -797,63 +811,12 @@ fun VwfndrVueCameraApp() {
                         }
                     )
 
-                    Column(
-                        modifier = Modifier
-                            .weight(1.05f)
-                            .fillMaxHeight()
-                            .background(GridLine),
-                        verticalArrangement = Arrangement.spacedBy(1.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .background(CellSurface)
-                                .clickable {
-                                    haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    val next = (cameraMode.ordinal + 1) % CameraMode.entries.size
-                                    cameraMode = CameraMode.entries[next]
-                                    if (cameraMode == CameraMode.AUTO) {
-                                        speedNorm = null
-                                        isoNorm = null
-                                    }
-                                }
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = cameraMode.label,
-                                color = TextBright,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .background(if (recordedClips.isNotEmpty()) CellSelected else CellSurface)
-                                .clickable(enabled = !isRecording) {
-                                    showVueEditor = true
-                                }
-                                .padding(horizontal = 8.dp),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Text(
-                                text = "VUE (${recordedClips.size})",
-                                color = if (recordedClips.isNotEmpty()) NeonLime else TextDim,
-                                fontSize = 13.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-
                     Box(
                         modifier = Modifier
-                            .weight(1.35f)
+                            .weight(2f)
                             .fillMaxHeight()
                             .background(CellSurface)
-                            .padding(8.dp),
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Box(
@@ -900,7 +863,7 @@ fun VwfndrVueCameraApp() {
                 }
             }
 
-            // 4. INLINE SLIDE-UP SETTINGS DOCK
+            // SLIDE-UP EXPANDED ROWS (ROW 3 & ROW 4)
             AnimatedVisibility(
                 visible = isSettingsExpanded && !isRecording,
                 enter = expandVertically(expandFrom = Alignment.Bottom),
@@ -913,6 +876,7 @@ fun VwfndrVueCameraApp() {
                         .padding(top = 1.dp),
                     verticalArrangement = Arrangement.spacedBy(1.dp)
                 ) {
+                    // ROW 3: RESOLUTION | FRAME RATE | CLIP LENGTH (mapped to slider)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -944,47 +908,50 @@ fun VwfndrVueCameraApp() {
                         VwfndrGridCell(
                             modifier = Modifier.weight(1f),
                             topLabel = "CLIP LENGTH",
-                            mainValue = if (currentClipSec == 0) "FREE" else "${currentClipSec}S",
-                            isSelected = false,
+                            mainValue = clipButtonValue,
+                            isSelected = activeDialTarget == DialTarget.CLIP,
                             isDimmed = false,
                             onClick = {
                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                clipDurIdx = (clipDurIdx + 1) % clipDurations.size
+                                activeDialTarget = DialTarget.CLIP
                             }
                         )
                     }
 
+                    // ROW 4: GALLERY / EDITOR | RESET ALL
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp)
-                            .background(CellSurface)
-                            .padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            .height(68.dp),
+                        horizontalArrangement = Arrangement.spacedBy(1.dp)
                     ) {
-                        clipDurations.forEachIndexed { idx, sec ->
-                            val selected = idx == clipDurIdx
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .fillMaxHeight()
-                                    .padding(vertical = 4.dp)
-                                    .background(if (selected) NeonLime else CellSelected)
-                                    .clickable {
-                                        haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        clipDurIdx = idx
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = if (sec == 0) "∞" else "${sec}S",
-                                    color = if (selected) Color.Black else TextBright,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
+                        VwfndrGridCell(
+                            modifier = Modifier.weight(1f),
+                            topLabel = "GALLERY",
+                            mainValue = "${recordedClips.size} CLIPS",
+                            isSelected = recordedClips.isNotEmpty(),
+                            isDimmed = recordedClips.isEmpty(),
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showVueEditor = true
                             }
-                        }
+                        )
+                        VwfndrGridCell(
+                            modifier = Modifier.weight(1f),
+                            topLabel = "CONTROLS",
+                            mainValue = "RESET",
+                            isSelected = false,
+                            isDimmed = false,
+                            onClick = {
+                                haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                speedNorm = null
+                                isoNorm = null
+                                evNorm = 0.5f
+                                focusNorm = null
+                                activeFilter = FilmFilter.RAW
+                                activeDialTarget = DialTarget.EV
+                            }
+                        )
                     }
                 }
             }
@@ -1063,12 +1030,6 @@ fun VwfndrGridCell(
     }
 }
 
-/**
- * Direct-Tracking Ruler Slider:
- * - Left side = minimum setting (0.0), Right side = maximum setting (1.0)
- * - Touching anywhere or dragging across the ruler moves the green thumb 1:1 with your finger
- * - Double-tap resets the active setting back to AUTO / AF
- */
 @Composable
 fun DirectRulerSlider(
     activeLabel: String,
@@ -1132,7 +1093,6 @@ fun DirectRulerSlider(
             val thumbX = trackStart + value.coerceIn(0f, 1f) * trackW
             val centerY = size.height * 0.62f
 
-            // Ruler scale ticks from left (min) to right (max)
             val totalTicks = 24
             for (i in 0..totalTicks) {
                 val tx = trackStart + (i.toFloat() / totalTicks) * trackW
@@ -1152,7 +1112,6 @@ fun DirectRulerSlider(
                 )
             }
 
-            // Active fill bar up to green slider
             drawLine(
                 color = NeonLime,
                 start = Offset(trackStart, centerY),
@@ -1160,7 +1119,6 @@ fun DirectRulerSlider(
                 strokeWidth = 2.5.dp.toPx()
             )
 
-            // Green slider thumb (pill + center hairline)
             val thumbW = 14.dp.toPx()
             val thumbH = 26.dp.toPx()
             drawRoundRect(
@@ -1177,7 +1135,6 @@ fun DirectRulerSlider(
             )
         }
 
-        // Top-left min label, top-center active parameter label, top-right max label
         Row(
             modifier = Modifier
                 .fillMaxWidth()
