@@ -160,8 +160,8 @@ object LutProcessor {
         val atlas = lut.atlasBitmap()
         shader.setInputShader("lut", BitmapShader(atlas, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
         shader.setFloatUniform("lutSize", lut.size.toFloat())
-        shader.setFloatUniform("domainMin", lut.domainMin)
-        shader.setFloatUniform("domainMax", lut.domainMax)
+        shader.setFloatUniform("domainMin", *lut.domainMin)
+        shader.setFloatUniform("domainMax", *lut.domainMax)
         return RenderEffect.createRuntimeShaderEffect(shader, "content")
     }
 }
