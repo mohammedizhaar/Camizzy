@@ -138,6 +138,14 @@ enum class FilmFilter(
         0f, 0f, 1f, 0f,
         0f, 0f, 0f, 1f
     )),
+    // Nihon-inspired restrained film grade: warm bias, softened blue channel,
+    // gently lifted shadows and slightly reduced overall colour intensity.
+    NIHON("NIHON", Color(0x0CD9B98C), floatArrayOf(
+        0.965f, 0.020f, 0.010f, 0.018f,
+        0.012f, 0.975f, 0.008f, 0.010f,
+        0.008f, 0.028f, 0.925f, 0.012f,
+        0f, 0f, 0f, 1f
+    )),
     VIVID_FILM("VIVID FILM", Color(0x120F0900), floatArrayOf(
         1.12f, 0.025f, -0.015f, 0f,
         0.015f, 1.08f, 0.005f, 0f,
@@ -1775,10 +1783,23 @@ fun VueVlogEditorScreen(
                                 videoViewRef = this
                             }
                         },
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().graphicsLayer {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                val m = activeClip.filter.matrix4x4
+                                val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
+                                    m[0], m[1], m[2], m[3], 0f,
+                                    m[4], m[5], m[6], m[7], 0f,
+                                    m[8], m[9], m[10], m[11], 0f,
+                                    m[12], m[13], m[14], m[15], 0f
+                                ))
+                                renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
+                                    android.graphics.ColorMatrixColorFilter(androidMatrix)
+                                ).asComposeRenderEffect()
+                            }
+                        }
                     )
                 }
-                if (activeClip.filter != FilmFilter.NATURAL) {
+                if (activeClip.filter.overlay != Color.Transparent) {
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
