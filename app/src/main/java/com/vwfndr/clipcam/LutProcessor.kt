@@ -2,13 +2,6 @@ package com.vwfndr.clipcam
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapShader
-import android.graphics.RenderEffect
-import android.graphics.Shader
-import android.os.Build
-import android.graphics.RuntimeShader
-import androidx.annotation.RequiresApi
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import kotlin.math.floor
@@ -131,37 +124,4 @@ object LutProcessor {
         return CubeLut(size, values.toFloatArray(), min, max)
     }
 
-    @RequiresApi(33)
-    fun createRenderEffect(context: Context, filter: FilmFilter): RenderEffect? {
-        val lut = load(context, filter) ?: return null
-        val shader = RuntimeShader(
-            """
-            uniform shader content;
-            uniform shader lut;
-            uniform float lutSize;
-            uniform float3 domainMin;
-            uniform float3 domainMax;
-            half4 main(float2 coord) {
-                half4 src = content.eval(coord);
-                float3 rgb = clamp((float3(src.r, src.g, src.b) - domainMin) /
-                    max(domainMax - domainMin, float3(0.000001)), 0.0, 1.0);
-                float blue = rgb.b * (lutSize - 1.0);
-                float z0 = floor(blue);
-                float z1 = min(z0 + 1.0, lutSize - 1.0);
-                float x0 = z0 * lutSize + rgb.r * (lutSize - 1.0) + 0.5;
-                float x1 = z1 * lutSize + rgb.r * (lutSize - 1.0) + 0.5;
-                float y = rgb.g * (lutSize - 1.0) + 0.5;
-                half3 c0 = lut.eval(float2(x0, y)).rgb;
-                half3 c1 = lut.eval(float2(x1, y)).rgb;
-                return half4(mix(c0, c1, fract(blue)), src.a);
-            }
-            """.trimIndent()
-        )
-        val atlas = lut.atlasBitmap()
-        shader.setInputShader("lut", BitmapShader(atlas, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP))
-        shader.setFloatUniform("lutSize", lut.size.toFloat())
-        shader.setFloatUniform("domainMin", lut.domainMin[0], lut.domainMin[1], lut.domainMin[2])
-        shader.setFloatUniform("domainMax", lut.domainMax[0], lut.domainMax[1], lut.domainMax[2])
-        return RenderEffect.createRuntimeShaderEffect(shader, "content")
-    }
-}
+}}
