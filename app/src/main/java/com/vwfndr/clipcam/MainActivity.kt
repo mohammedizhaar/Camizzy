@@ -982,11 +982,11 @@ fun VwfndrVueCameraApp() {
                 kotlin.math.exp(minLog + norm * (maxLog - minLog)).toLong()
             } ?: 16_666_666L
             val appliedExposureNs = expVal.coerceAtMost(maxNs)
-            val requestedFrameDurationNs = if (isPhotoMode) {
+            val requestedFrameDurationNs = (if (isPhotoMode) {
                 maxOf(appliedExposureNs + 1_000_000L, frameIntervalNs)
             } else {
                 maxOf(appliedExposureNs, frameIntervalNs)
-            }.coerceAtMost(maxFrameDuration)
+            }).coerceAtMost(maxFrameDuration)
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_SENSITIVITY, isoVal)
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_EXPOSURE_TIME, appliedExposureNs)
             builder.setCaptureRequestOption(CaptureRequest.SENSOR_FRAME_DURATION, requestedFrameDurationNs)
