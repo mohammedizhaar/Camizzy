@@ -75,7 +75,6 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -644,7 +643,7 @@ fun VwfndrVueCameraApp() {
     val currentClipSec = clipDurations[clipDurIdx]
     val coroutineScope = rememberCoroutineScope()
     val previewLutEffect = remember(context, activeFilter) {
-        if (Build.VERSION.SDK_INT >= 33) LutProcessor.createRenderEffect(context, activeFilter) else null
+        LutRenderEffectCompat.create(context, activeFilter)
     }
 
     val previewView = remember {
@@ -1044,19 +1043,8 @@ fun VwfndrVueCameraApp() {
                 AndroidView(
                     factory = { previewView },
                     modifier = Modifier.fillMaxSize().graphicsLayer {
-                        if (Build.VERSION.SDK_INT >= 33 && previewLutEffect != null) {
-                            renderEffect = previewLutEffect.asComposeRenderEffect()
-                        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                            val m = activeFilter.matrix4x4
-                            val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
-                                m[0], m[1], m[2], m[3], 0f,
-                                m[4], m[5], m[6], m[7], 0f,
-                                m[8], m[9], m[10], m[11], 0f,
-                                m[12], m[13], m[14], m[15], 0f
-                            ))
-                            renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
-                                android.graphics.ColorMatrixColorFilter(androidMatrix)
-                            ).asComposeRenderEffect()
+                        if (previewLutEffect != null) {
+                            renderEffect = previewLutEffect
                         }
                     }
                 )
@@ -1726,9 +1714,7 @@ fun VueVlogEditorScreen(
     val activeClip = clips.getOrNull(safeIdx)
     val editorContext = LocalContext.current
     val editorLutEffect = remember(editorContext, activeClip?.filter) {
-        if (Build.VERSION.SDK_INT >= 33 && activeClip != null) {
-            LutProcessor.createRenderEffect(editorContext, activeClip.filter)
-        } else null
+        activeClip?.let { LutRenderEffectCompat.create(editorContext, it.filter) }
     }
     val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
 
@@ -1820,19 +1806,8 @@ fun VueVlogEditorScreen(
                             }
                         },
                         modifier = Modifier.fillMaxSize().graphicsLayer {
-                            if (Build.VERSION.SDK_INT >= 33 && editorLutEffect != null) {
-                                renderEffect = editorLutEffect.asComposeRenderEffect()
-                            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                                val m = activeClip.filter.matrix4x4
-                                val androidMatrix = android.graphics.ColorMatrix(floatArrayOf(
-                                    m[0], m[1], m[2], m[3], 0f,
-                                    m[4], m[5], m[6], m[7], 0f,
-                                    m[8], m[9], m[10], m[11], 0f,
-                                    m[12], m[13], m[14], m[15], 0f
-                                ))
-                                renderEffect = android.graphics.RenderEffect.createColorFilterEffect(
-                                    android.graphics.ColorMatrixColorFilter(androidMatrix)
-                                ).asComposeRenderEffect()
+                            if (editorLutEffect != null) {
+                                renderEffect = editorLutEffect
                             }
                         }
                     )
