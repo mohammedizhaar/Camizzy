@@ -50,12 +50,10 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -1476,7 +1474,6 @@ fun VwfndrVueCameraApp() {
     }
 }
 
-@ExperimentalFoundationApi
 @Composable
 fun VwfndrGridCell(
     modifier: Modifier = Modifier,
@@ -1492,10 +1489,12 @@ fun VwfndrGridCell(
         modifier = modifier
             .fillMaxHeight()
             .background(if (isSelected) CellSelected else CellSurface)
-            .combinedClickable(
-                onClick = onClick,
-                onDoubleClick = onDoubleClick
-            )
+            .pointerInput(onClick, onDoubleClick) {
+                detectTapGestures(
+                    onTap = { onClick() },
+                    onDoubleTap = { onDoubleClick?.invoke() }
+                )
+            }
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         if (rotateText) {
