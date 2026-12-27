@@ -54,6 +54,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -1401,17 +1402,6 @@ fun VwfndrVueCameraApp() {
                         saveDraftsManifest(context, recordedClips)
                     }
                 },
-                onChangeClipFilter = { idx, newFilter ->
-                    recordedClips[idx] = recordedClips[idx].copy(filter = newFilter)
-                    saveDraftsManifest(context, recordedClips)
-                },
-                onChangeClipTrim = { idx, startMs, endMs ->
-                    recordedClips[idx] = recordedClips[idx].copy(
-                        trimStartMs = startMs.coerceAtLeast(0L),
-                        trimEndMs = endMs.coerceAtLeast(startMs + 100L)
-                    )
-                    saveDraftsManifest(context, recordedClips)
-                },
                 onDeleteClip = { idx ->
                     val removed = recordedClips.removeAt(idx)
                     removed.file.delete()
@@ -1452,10 +1442,10 @@ fun VwfndrGridCell(
         modifier = modifier
             .fillMaxHeight()
             .background(if (isSelected) CellSelected else CellSurface)
-            .pointerInput(onDoubleClick) {
-                detectTapGestures(onDoubleTap = { onDoubleClick?.invoke() })
-            }
-            .clickable { onClick() }
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
             .padding(horizontal = 8.dp, vertical = 8.dp)
     ) {
         if (rotateText) {
@@ -1696,42 +1686,15 @@ fun VueVlogEditorScreen(
     clips: List<RecordedClip>,
     isExporting: Boolean,
     onReorder: (Int, Int) -> Unit,
-    onChangeClipFilter: (Int, FilmFilter) -> Unit,
-    onChangeClipTrim: (Int, Long, Long) -> Unit,
     onDeleteClip: (Int) -> Unit,
     onClose: () -> Unit,
     onExport: () -> Unit
 ) {
     val haptics = LocalHapticFeedback.current
     val density = LocalDensity.current
-    var selectedIdx by remember { mutableIntStateOf(0) }
-    var isPlaying by remember { mutableStateOf(true) }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
-    var playbackPositionMs by remember { mutableLongStateOf(0L) }
-    var isSeeking by remember { mutableStateOf(false) }
-
-    val safeIdx = selectedIdx.coerceIn(0, (clips.size - 1).coerceAtLeast(0))
-    val activeClip = clips.getOrNull(safeIdx)
-    val editorContext = LocalContext.current
-    val editorLutEffect = remember(editorContext, activeClip?.filter) {
-        activeClip?.let { LutRenderEffectCompat.create(editorContext, it.filter) }
-    }
-    val totalDuration = clips.sumOf { it.durationSec.toDouble() }.toFloat()
-
+    val itemWidthPx = with(density) { 112.dp.toPx() }
     var draggedIndex by remember { mutableStateOf<Int?>(null) }
     var dragOffsetX by remember { mutableFloatStateOf(0f) }
-
-    LaunchedEffect(activeClip?.id) {
-        isPlaying = true
-        playbackPositionMs = 0L
-    }
-
-    LaunchedEffect(activeClip?.id, isPlaying, isSeeking) {
-        while (activeClip != null && isPlaying && !isSeeking) {
-            playbackPositionMs = videoViewRef?.currentPosition?.toLong() ?: playbackPositionMs
-            delay(100L)
-        }
-    }
 
     Column(
         modifier = Modifier
@@ -1741,8 +1704,8 @@ fun VueVlogEditorScreen(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(50.dp)
-                .padding(horizontal = 14.dp),
+                .height(58.dp)
+                .padding(horizontal = 16.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -1751,23 +1714,25 @@ fun VueVlogEditorScreen(
                 color = TextBright,
                 fontWeight = FontWeight.Bold,
                 fontSize = 14.sp,
-                modifier = Modifier.clickable(enabled = !isExporting) { onClose() }
+                modifier = Modifier
+                    .clickable(enabled = !isExporting) { onClose() }
+                    .padding(vertical = 10.dp)
             )
             Text(
-                text = "${clips.size} DRAFTS • ${String.format(Locale.US, "%.1fS", totalDuration)}",
+                text = "${clips.size} CLIPS",
                 color = TextDim,
                 fontWeight = FontWeight.Bold,
-                fontSize = 13.sp
+                fontSize = 12.sp
             )
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
+                    .clip(RoundedCornerShape(5.dp))
                     .background(if (clips.isNotEmpty() && !isExporting) NeonLime else CellSurface)
                     .clickable(enabled = clips.isNotEmpty() && !isExporting) { onExport() }
-                    .padding(horizontal = 16.dp, vertical = 7.dp)
+                    .padding(horizontal = 16.dp, vertical = 9.dp)
             ) {
                 Text(
-                    text = if (isExporting) "SAVING..." else "EXPORT",
+                    text = if (isExporting) "EXPORTING..." else "EXPORT",
                     color = if (clips.isNotEmpty() && !isExporting) Color.Black else TextDim,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
@@ -1777,237 +1742,59 @@ fun VueVlogEditorScreen(
 
         Box(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .background(CellSurface)
-                .clickable(enabled = activeClip != null) {
-                    val vv = videoViewRef ?: return@clickable
-                    if (vv.isPlaying) {
-                        vv.pause()
-                        isPlaying = false
-                    } else {
-                        vv.start()
-                        isPlaying = true
-                    }
-                },
+                .fillMaxSize()
+                .background(CellSurface),
             contentAlignment = Alignment.Center
         ) {
-            if (activeClip != null) {
-                key(activeClip.id) {
-                    AndroidView(
-                        factory = { ctx ->
-                            VideoView(ctx).apply {
-                                setVideoURI(Uri.fromFile(activeClip.file))
-                                setOnPreparedListener { mp ->
-                                    mp.isLooping = true
-                                    start()
-                                }
-                                videoViewRef = this
-                            }
-                        },
-                        modifier = Modifier.fillMaxSize().graphicsLayer {
-                            if (editorLutEffect != null) {
-                                renderEffect = editorLutEffect
-                            }
-                        }
-                    )
-                }
-                if (activeClip.filter.overlay != Color.Transparent) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(activeClip.filter.overlay)
-                    )
-                }
-                if (!isPlaying) {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(Color.Black.copy(alpha = 0.65f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text("▶", color = NeonLime, fontSize = 20.sp)
-                    }
-                }
+            if (clips.isEmpty()) {
                 Text(
-                    text = "CLIP ${safeIdx + 1} • ${activeClip.lensLabel} • ${activeClip.targetFps}FPS • ${String.format(Locale.US, "%.1fs", activeClip.durationSec)}",
-                    color = TextBright,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(10.dp)
-                        .background(Color.Black.copy(alpha = 0.65f), RoundedCornerShape(4.dp))
-                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                    text = "NO CLIPS YET",
+                    color = TextDim,
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold
                 )
             } else {
-                Text(
-                    text = "NO DRAFTS YET\nSHOOT CLIPS TO PLAYBACK & STITCH",
-                    color = TextDim,
-                    textAlign = TextAlign.Center,
-                    fontSize = 14.sp
-                )
-            }
-        }
-
-        if (activeClip != null) {
-            val clipDurationMs = (activeClip.durationSec * 1000f).toLong().coerceAtLeast(1L)
-            val trimStart = activeClip.trimStartMs.coerceIn(0L, clipDurationMs - 1L)
-            val trimEnd = (if (activeClip.trimEndMs < 0L) clipDurationMs else activeClip.trimEndMs)
-                .coerceIn(trimStart + 1L, clipDurationMs)
-            Column(
-                modifier = Modifier.fillMaxWidth().background(Color(0xFF08090C)).padding(horizontal = 14.dp, vertical = 4.dp)
-            ) {
-                Slider(
-                    value = playbackPositionMs.coerceIn(0L, clipDurationMs).toFloat(),
-                    onValueChange = {
-                        isSeeking = true
-                        playbackPositionMs = it.toLong()
-                        videoViewRef?.seekTo(playbackPositionMs.toInt())
-                    },
-                    onValueChangeFinished = {
-                        videoViewRef?.seekTo(playbackPositionMs.toInt())
-                        isSeeking = false
-                    },
-                    valueRange = 0f..clipDurationMs.toFloat(),
-                    enabled = !isExporting
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(String.format(Locale.US, "%.2fs", playbackPositionMs / 1000f), color = NeonLime, fontSize = 10.sp)
-                    Text(String.format(Locale.US, "%.2fs", clipDurationMs / 1000f), color = TextDim, fontSize = 10.sp)
-                }
-            }
-            LazyRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(BgBlack)
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                itemsIndexed(FilmFilter.entries) { _, filter ->
-                    val isSelected = activeClip.filter == filter
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(if (isSelected) NeonLime else CellSurface)
-                            .clickable(enabled = !isExporting) {
-                                onChangeClipFilter(safeIdx, filter)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
-                    ) {
-                        Text(
-                            text = filter.label,
-                            color = if (isSelected) Color.Black else TextBright,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
-                        )
-                    }
-                }
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CellSurface)
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Box(Modifier.fillMaxWidth().height(1.dp).background(GridLine))
-                Text("TRIM START  ${String.format(Locale.US, "%.2fs", trimStart / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Slider(
-                    value = trimStart.toFloat(),
-                    onValueChange = { value ->
-                        val nextStart = value.toLong().coerceIn(0L, (trimEnd - 100L).coerceAtLeast(0L))
-                        onChangeClipTrim(safeIdx, nextStart, trimEnd)
-                    },
-                    valueRange = 0f..clipDurationMs.toFloat(),
-                    enabled = !isExporting
-                )
-                Text("TRIM END  ${String.format(Locale.US, "%.2fs", trimEnd / 1000f)}", color = TextDim, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                Slider(
-                    value = trimEnd.toFloat(),
-                    onValueChange = { value ->
-                        val nextEnd = value.toLong().coerceIn(trimStart + 100L, clipDurationMs)
-                        onChangeClipTrim(safeIdx, trimStart, nextEnd)
-                    },
-                    valueRange = 0f..clipDurationMs.toFloat(),
-                    enabled = !isExporting
-                )
-            }
-
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(CellSurface)
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Row(
+                LazyRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 18.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "DRAG THUMBNAILS TO REORDER",
-                        color = TextDim,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                    Text(
-                        text = "DELETE CLIP",
-                        color = RecRed,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier
-                            .background(Color(0xFF2A1212), RoundedCornerShape(4.dp))
-                            .clickable(enabled = !isExporting) {
-                                onDeleteClip(safeIdx)
-                                selectedIdx = (safeIdx - 1).coerceAtLeast(0)
-                            }
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    )
-                }
-
-                val itemWidthPx = with(density) { 78.dp.toPx() }
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    itemsIndexed(clips, key = { _, c -> c.id }) { idx, clip ->
-                        val selected = idx == safeIdx
+                    itemsIndexed(clips, key = { _, clip -> clip.id }) { idx, clip ->
                         val isBeingDragged = draggedIndex == idx
                         Box(
                             modifier = Modifier
-                                .width(72.dp)
-                                .height(90.dp)
-                                .offset(x = if (isBeingDragged) with(density) { dragOffsetX.toDp() } else 0.dp)
-                                .clip(RoundedCornerShape(6.dp))
+                                .width(104.dp)
+                                .height(156.dp)
+                                .offset(
+                                    x = if (isBeingDragged) with(density) { dragOffsetX.toDp() } else 0.dp
+                                )
+                                .clip(RoundedCornerShape(7.dp))
                                 .border(
-                                    width = if (selected || isBeingDragged) 2.dp else 1.dp,
-                                    color = if (isBeingDragged) Color.White else if (selected) NeonLime else GridLine,
-                                    shape = RoundedCornerShape(6.dp)
+                                    width = if (isBeingDragged) 2.dp else 1.dp,
+                                    color = if (isBeingDragged) NeonLime else GridLine,
+                                    shape = RoundedCornerShape(7.dp)
                                 )
                                 .background(BgBlack)
                                 .pointerInput(clips.size) {
                                     detectDragGestures(
                                         onDragStart = {
                                             draggedIndex = idx
-                                            selectedIdx = idx
                                             dragOffsetX = 0f
                                             haptics.performHapticFeedback(HapticFeedbackType.LongPress)
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
                                             dragOffsetX += dragAmount.x
-                                            val curIdx = draggedIndex ?: return@detectDragGestures
-                                            if (dragOffsetX > itemWidthPx * 0.65f && curIdx < clips.lastIndex) {
-                                                onReorder(curIdx, curIdx + 1)
-                                                draggedIndex = curIdx + 1
-                                                selectedIdx = curIdx + 1
+                                            val current = draggedIndex ?: return@detectDragGestures
+                                            if (dragOffsetX > itemWidthPx * 0.55f && current < clips.lastIndex) {
+                                                onReorder(current, current + 1)
+                                                draggedIndex = current + 1
                                                 dragOffsetX = 0f
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            } else if (dragOffsetX < -itemWidthPx * 0.65f && curIdx > 0) {
-                                                onReorder(curIdx, curIdx - 1)
-                                                draggedIndex = curIdx - 1
-                                                selectedIdx = curIdx - 1
+                                            } else if (dragOffsetX < -itemWidthPx * 0.55f && current > 0) {
+                                                onReorder(current, current - 1)
+                                                draggedIndex = current - 1
                                                 dragOffsetX = 0f
                                                 haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
@@ -2022,7 +1809,6 @@ fun VueVlogEditorScreen(
                                         }
                                     )
                                 }
-                                .clickable { selectedIdx = idx }
                         ) {
                             if (clip.thumbnail != null) {
                                 Image(
@@ -2032,24 +1818,43 @@ fun VueVlogEditorScreen(
                                     modifier = Modifier.fillMaxSize()
                                 )
                             }
-                            Text(
-                                text = "${idx + 1}",
-                                color = Color.Black,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
+                            Box(
                                 modifier = Modifier
                                     .align(Alignment.TopStart)
-                                    .background(if (selected) NeonLime else Color.White.copy(alpha = 0.85f))
-                                    .padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
+                                    .background(if (isBeingDragged) NeonLime else Color.Black.copy(alpha = 0.78f))
+                                    .padding(horizontal = 7.dp, vertical = 3.dp)
+                            ) {
+                                Text(
+                                    text = "${idx + 1}",
+                                    color = if (isBeingDragged) Color.Black else TextBright,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(4.dp)
+                                    .size(25.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.82f))
+                                    .clickable(enabled = !isExporting) {
+                                        onDeleteClip(idx)
+                                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text("×", color = RecRed, fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                            }
                             Text(
                                 text = String.format(Locale.US, "%.1fs", clip.durationSec),
                                 color = TextBright,
                                 fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
                                 modifier = Modifier
                                     .align(Alignment.BottomEnd)
-                                    .background(Color.Black.copy(alpha = 0.75f))
-                                    .padding(horizontal = 4.dp, vertical = 1.dp)
+                                    .background(Color.Black.copy(alpha = 0.78f))
+                                    .padding(horizontal = 5.dp, vertical = 3.dp)
                             )
                         }
                     }
