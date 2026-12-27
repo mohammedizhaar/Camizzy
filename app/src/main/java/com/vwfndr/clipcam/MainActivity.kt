@@ -1133,14 +1133,14 @@ fun VwfndrVueCameraApp() {
             DirectRulerSlider(
                 activeLabel = activeDialTarget.label,
                 minLabel = when (activeDialTarget) {
-                    DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
+                    DialTarget.SHUTTER -> supportedShutterRange(context, camera, currentLens, isPhotoMode, currentFps)?.lower?.let { formatShutterTime(it) } ?: "AUTO"
                     DialTarget.EV -> "-2.0"
                     DialTarget.ISO -> "100"
                     DialTarget.FOCUS -> "FAR"
                     DialTarget.CLIP -> "1S"
                 },
                 maxLabel = when (activeDialTarget) {
-                    DialTarget.SHUTTER -> supportedShutterRange(camera, isPhotoMode)?.upper?.let { formatShutterTime(it) } ?: "AUTO"
+                    DialTarget.SHUTTER -> supportedShutterRange(context, camera, currentLens, isPhotoMode, currentFps)?.upper?.let { formatShutterTime(it) } ?: "AUTO"
                     DialTarget.EV -> "+2.0"
                     DialTarget.ISO -> "3200"
                     DialTarget.FOCUS -> "NEAR"
