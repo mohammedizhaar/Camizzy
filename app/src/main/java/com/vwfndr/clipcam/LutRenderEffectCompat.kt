@@ -3,6 +3,7 @@ package com.vwfndr.clipcam
 import android.content.Context
 import android.os.Build
 import androidx.compose.ui.graphics.RenderEffect as ComposeRenderEffect
+import androidx.compose.ui.graphics.asComposeRenderEffect
 
 /**
  * Isolates Android 12/13 graphics APIs from the camera activity's bytecode.
