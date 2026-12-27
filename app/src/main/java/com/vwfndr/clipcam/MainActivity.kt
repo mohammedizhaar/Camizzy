@@ -238,10 +238,11 @@ fun supportedShutterRange(
     val maxFrame = characteristics?.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
         ?: camera?.let { Camera2CameraInfo.from(it.cameraInfo).getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION) }
         ?: 30_000_000_000L
-    val manualSensor = characteristics
-        ?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-        ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
-        ?: true
+    val capabilities = characteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        ?: camera?.let {
+            Camera2CameraInfo.from(it.cameraInfo).getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        }
+    val manualSensor = capabilities?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) ?: false
     val lower = exposure.lower.coerceAtLeast(1L)
     val frameLimit = if (photoMode) 30_000_000_000L else 1_000_000_000L / fps.coerceAtLeast(1)
     val hardwareLimit = minOf(exposure.upper, maxFrame, frameLimit)
@@ -934,10 +935,9 @@ fun VwfndrVueCameraApp() {
         val maxFrameDuration = lensCharacteristics?.get(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
             ?: info.getCameraCharacteristic(CameraCharacteristics.SENSOR_INFO_MAX_FRAME_DURATION)
             ?: 30_000_000_000L
-        val manualSensor = lensCharacteristics
-            ?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
-            ?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR)
-            ?: false
+        val capabilities = lensCharacteristics?.get(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+            ?: info.getCameraCharacteristic(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES)
+        val manualSensor = capabilities?.contains(CameraCharacteristics.REQUEST_AVAILABLE_CAPABILITIES_MANUAL_SENSOR) ?: false
         val minFocus = lensCharacteristics?.get(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
             ?: info.getCameraCharacteristic(CameraCharacteristics.LENS_INFO_MINIMUM_FOCUS_DISTANCE)
             ?: 0f
@@ -961,7 +961,7 @@ fun VwfndrVueCameraApp() {
         } ?: Range(24, 30)
         builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, bestRange)
 
-        val hasManualExposure = (speedNorm != null || isoNorm != null)
+        val hasManualExposure = (speedNorm != null || isoNorm != null) && manualSensor
         if (hasManualExposure) {
             builder.setCaptureRequestOption(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             val isoVal = isoNorm?.let {
