@@ -124,4 +124,4 @@ object LutProcessor {
         return CubeLut(size, values.toFloatArray(), min, max)
     }
 
-}}
+}
