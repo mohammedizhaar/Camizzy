@@ -1742,7 +1742,8 @@ fun VueVlogEditorScreen(
 
         Box(
             modifier = Modifier
-                .fillMaxSize()
+                .weight(1f)
+                .fillMaxWidth()
                 .background(CellSurface),
             contentAlignment = Alignment.Center
         ) {
